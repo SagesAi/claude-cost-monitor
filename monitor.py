@@ -19,6 +19,7 @@ CLAUDE_DIR = Path.home() / ".claude" / "projects"
 HOOK_PORT = 7723
 REFRESH_INTERVAL = 2  # seconds
 HOOK_SCAN_MIN_INTERVAL = 0.3  # seconds, to avoid scan storms on burst hooks
+HOOK_SERVER_LOG = CLAUDE_DIR.parent / "cc-monitor-hook-server.log"
 
 # Pricing per million tokens (Sonnet 4 defaults)
 PRICING = {
@@ -70,6 +71,15 @@ def normalize_timestamp(ts, default=None):
     if value > 1e12:
         value /= 1000.0
     return value
+
+
+def append_hook_server_log(message: str):
+    try:
+        ts = datetime.now().isoformat(timespec="seconds")
+        with HOOK_SERVER_LOG.open("a", encoding="utf-8") as f:
+            f.write(f"{ts} {message}\n")
+    except OSError:
+        pass
 
 # ── Data model ─────────────────────────────────────────────────────────────
 
@@ -124,6 +134,9 @@ class Session:
         # Track already-accounted usage by message id to avoid double counting
         # repeated assistant entries for the same logical message.
         self._usage_by_message_id: dict[str, tuple[int, int, int, int]] = {}
+        # Keep the most recent tool_use across watcher cycles so usage that
+        # lands in a later incremental read can still be attributed.
+        self._last_tool_use = None
 
     @property
     def total_tokens(self):
@@ -325,7 +338,7 @@ def parse_jsonl_file(filepath: Path, session: Session):
         return
 
     prev_total = session.total_tokens
-    last_tool_use = None  # track tool_use blocks for attribution
+    last_tool_use = session._last_tool_use
 
     for line in new_lines:
         line = line.strip()
@@ -354,6 +367,7 @@ def parse_jsonl_file(filepath: Path, session: Session):
             for block in content:
                 if isinstance(block, dict) and block.get("type") == "tool_use":
                     last_tool_use = block
+                    session._last_tool_use = block
                     tool_name = block.get("name", "unknown")
                     inp = block.get("input", {})
                     desc = ""
@@ -540,6 +554,12 @@ class HookHandler(BaseHTTPRequestHandler):
             body   = self.rfile.read(length)
             event  = json.loads(body)
             STATE.add_hook_event(event)
+            append_hook_server_log(
+                "received "
+                f"tool={event.get('tool_name', 'unknown') or 'unknown'} "
+                f"session={event.get('session_id', 'unknown') or 'unknown'} "
+                f"from={self.client_address[0]}"
+            )
 
             # Enrich session with hook timing data
             session_id = event.get("session_id", "")
@@ -563,7 +583,8 @@ class HookHandler(BaseHTTPRequestHandler):
             self.send_response(200)
             self.end_headers()
             self.wfile.write(b'{"ok":true}')
-        except Exception:
+        except Exception as exc:
+            append_hook_server_log(f"error type={type(exc).__name__}")
             self.send_response(400)
             self.end_headers()
 

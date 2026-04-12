@@ -128,6 +128,38 @@ class TestTokenAccumulation:
         assert s.total_output == 150, f"expected 150, got {s.total_output}"
         assert s.cache_read == 1200, f"expected 1200, got {s.cache_read}"
 
+    def test_tool_attribution_survives_incremental_reads(self):
+        """Usage emitted in a later watcher cycle should still be attributed."""
+        entries = [
+            {
+                "timestamp": time.time(),
+                "type": "assistant",
+                "message": {
+                    "role": "assistant",
+                    "content": [
+                        {
+                            "type": "tool_use",
+                            "name": "Edit",
+                            "input": {"file_path": "/tmp/demo.txt"},
+                        }
+                    ],
+                },
+            },
+            make_usage_entry(input_tokens=1200, output_tokens=300, msg_id="m1"),
+        ]
+        f = make_jsonl(entries[:1])
+        s = Session("sid", "/proj")
+        parse_jsonl_file(f, s)
+
+        with open(f, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entries[1]) + "\n")
+
+        parse_jsonl_file(f, s)
+
+        assert "file_write" in s.tool_stats
+        assert s.tool_stats["file_write"].tokens == 1500
+        assert s.tool_stats["file_write"].count == 1
+
 
 # ── Fix #3: data race ──────────────────────────────────────────────────────
 
