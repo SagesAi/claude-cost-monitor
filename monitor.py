@@ -18,6 +18,7 @@ from http.server import HTTPServer, BaseHTTPRequestHandler
 CLAUDE_DIR = Path.home() / ".claude" / "projects"
 HOOK_PORT = 7723
 REFRESH_INTERVAL = 2  # seconds
+HOOK_SCAN_MIN_INTERVAL = 0.3  # seconds, to avoid scan storms on burst hooks
 
 # Pricing per million tokens (Sonnet 4 defaults)
 PRICING = {
@@ -41,6 +42,34 @@ def calc_cost(usage: dict, model: str) -> float:
     cw    = usage.get("cache_creation_input_tokens", 0)
     return (inp * p["input"] + out * p["output"] +
             cr * p["cache_read"] + cw * p["cache_write"]) / 1_000_000
+
+
+def normalize_timestamp(ts, default=None):
+    """Convert timestamp-like values to epoch seconds as float."""
+    if ts is None:
+        return default
+
+    value = None
+    if isinstance(ts, (int, float)):
+        value = float(ts)
+    elif isinstance(ts, str):
+        raw = ts.strip()
+        if not raw:
+            return default
+        try:
+            value = float(raw)
+        except ValueError:
+            try:
+                value = datetime.fromisoformat(raw.replace("Z", "+00:00")).timestamp()
+            except ValueError:
+                return default
+    else:
+        return default
+
+    # Some systems emit millisecond epoch values.
+    if value > 1e12:
+        value /= 1000.0
+    return value
 
 # ── Data model ─────────────────────────────────────────────────────────────
 
@@ -176,7 +205,8 @@ class State:
                 tool_totals = proj.tool_totals()
                 sessions = []
                 for s in sorted(proj.sessions.values(),
-                                 key=lambda x: x.last_seen or 0, reverse=True):
+                                 key=lambda x: normalize_timestamp(x.last_seen, default=0) or 0,
+                                 reverse=True):
                     sessions.append({
                         "id":            s.session_id[:8],
                         "active":        s.active,
@@ -218,19 +248,24 @@ class State:
                     "sessions":      sessions,
                 })
 
+            latest_hook_ts = max(
+                (normalize_timestamp(e.get("timestamp"), default=0) or 0
+                 for e in self.hook_events),
+                default=0
+            )
+
             return {
                 "projects":     projects,
                 "total_cost_all_time": round(sum(p.total_cost for p in self.projects.values()), 4),
                 "hook_ok":      len(self.hook_events) > 0 and (
-                    time.time() - max(
-                        (e.get("timestamp", 0) for e in self.hook_events), default=0
-                    ) < 300
+                    time.time() - latest_hook_ts < 300
                 ),
                 "jsonl_ok":     CLAUDE_DIR.exists(),
                 "updated_at":   time.time(),
             }
 
 STATE = State()
+SCAN_NOW = threading.Event()
 
 # ── JSONL parser ───────────────────────────────────────────────────────────
 
@@ -290,7 +325,7 @@ def parse_jsonl_file(filepath: Path, session: Session):
         except json.JSONDecodeError:
             continue
 
-        ts = entry.get("timestamp", time.time())
+        ts = normalize_timestamp(entry.get("timestamp"), default=time.time())
         msg_type = entry.get("type", "")
 
         # Session metadata
@@ -430,9 +465,21 @@ def _run_one_watcher_cycle():
 
 
 def jsonl_watcher():
+    last_scan_at = 0.0
     while True:
         _run_one_watcher_cycle()
-        time.sleep(REFRESH_INTERVAL)
+        last_scan_at = time.time()
+
+        # Normal mode: periodic refresh.
+        # Hook mode: PostToolUse can set SCAN_NOW to wake immediately.
+        woke_by_hook = SCAN_NOW.wait(REFRESH_INTERVAL)
+        if woke_by_hook:
+            SCAN_NOW.clear()
+
+        # Debounce bursty hook events to keep CPU/file IO reasonable.
+        elapsed = time.time() - last_scan_at
+        if elapsed < HOOK_SCAN_MIN_INTERVAL:
+            time.sleep(HOOK_SCAN_MIN_INTERVAL - elapsed)
 
 # ── Hook HTTP server ───────────────────────────────────────────────────────
 
@@ -451,6 +498,11 @@ class HookHandler(BaseHTTPRequestHandler):
             session_id = event.get("session_id", "")
             tool_name  = event.get("tool_name", "")
             hook_type  = event.get("hook_type", "")
+
+            if hook_type == "PostToolUse":
+                # Trigger an immediate JSONL scan so token/cost updates do not
+                # have to wait for the next periodic watcher tick.
+                SCAN_NOW.set()
 
             if session_id and tool_name and hook_type == "PostToolUse":
                 # find session across projects

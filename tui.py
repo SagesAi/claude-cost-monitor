@@ -5,8 +5,10 @@ Fetches state from monitor.py's HTTP API and renders with rich.
 """
 
 import sys
+import os
 import tty
 import termios
+import select
 import time
 import json
 import threading
@@ -29,6 +31,8 @@ except ImportError:
 
 API_URL  = "http://127.0.0.1:7723/state"
 REFRESH  = 2.0
+UI_TICK  = 0.05
+API_TIMEOUT = 1.0
 
 console = Console()
 
@@ -68,12 +72,64 @@ def bar(used: int, total: int, width: int = 20) -> Text:
     t.append("░" * rest, style="bright_black")
     return t
 
-def fetch_state() -> dict | None:
+def fetch_state(timeout: float = API_TIMEOUT) -> dict | None:
     try:
-        with urllib.request.urlopen(API_URL, timeout=2) as resp:
+        with urllib.request.urlopen(API_URL, timeout=timeout) as resp:
             return json.loads(resp.read())
     except Exception:
         return None
+
+
+def _poll_state(state_queue: queue.Queue, stop_event: threading.Event):
+    """Background thread: fetch state periodically without blocking input/UI."""
+    while not stop_event.is_set():
+        new_state = fetch_state()
+        try:
+            while True:
+                state_queue.get_nowait()
+        except queue.Empty:
+            pass
+        state_queue.put(new_state)
+        if stop_event.wait(REFRESH):
+            return
+
+
+def _extract_keys_from_buffer(buf: str) -> tuple[list[str], str]:
+    """Parse raw terminal input stream into logical keys."""
+    keys: list[str] = []
+    i = 0
+    n = len(buf)
+
+    while i < n:
+        ch = buf[i]
+
+        if ch in ("q", "Q", "\x03"):  # q, Q, Ctrl+C
+            keys.append("quit")
+            i += 1
+            continue
+
+        if ch != "\x1b":
+            i += 1
+            continue
+
+        # Need at least ESC + prefix + code (e.g. ESC [ A)
+        if i + 1 >= n:
+            break
+        prefix = buf[i + 1]
+        if prefix not in ("[", "O"):  # unsupported escape sequence
+            i += 1
+            continue
+        if i + 2 >= n:
+            break
+
+        code = buf[i + 2]
+        if code == "A":
+            keys.append("up")
+        elif code == "B":
+            keys.append("down")
+        i += 3
+
+    return keys, buf[i:]
 
 # ── render sections ────────────────────────────────────────────────────────
 
@@ -260,21 +316,23 @@ def _read_keys(key_queue: queue.Queue, stop_event: threading.Event):
 
     try:
         tty.setcbreak(fd)
+        pending = ""
         while not stop_event.is_set():
-            ch = sys.stdin.read(1)
-            if not ch:
-                break
-            # Arrow keys send ESC [ A/B sequences; read the rest
-            if ch == "\x1b":
-                ch2 = sys.stdin.read(1)
-                ch3 = sys.stdin.read(1)
-                if ch2 == "[":
-                    if ch3 == "A":
-                        key_queue.put("up")
-                    elif ch3 == "B":
-                        key_queue.put("down")
-            elif ch in ("q", "Q", "\x03"):  # q, Q, Ctrl+C
-                key_queue.put("quit")
+            ready, _, _ = select.select([fd], [], [], UI_TICK)
+            if not ready:
+                continue
+
+            try:
+                data = os.read(fd, 64)
+            except OSError:
+                continue
+            if not data:
+                continue
+
+            pending += data.decode(errors="ignore")
+            keys, pending = _extract_keys_from_buffer(pending)
+            for key in keys:
+                key_queue.put(key)
     except Exception:
         pass
     finally:
@@ -292,39 +350,66 @@ def run_tui():
     selected    = 0
     state       = None
     key_queue   = queue.Queue()
+    state_queue = queue.Queue(maxsize=1)
     stop_event  = threading.Event()
+    dirty       = True
 
     key_thread = threading.Thread(target=_read_keys, args=(key_queue, stop_event), daemon=True)
     key_thread.start()
+    fetch_thread = threading.Thread(target=_poll_state, args=(state_queue, stop_event), daemon=True)
+    fetch_thread.start()
 
     try:
-        with Live(console=console, refresh_per_second=1/REFRESH,
-                  screen=True, auto_refresh=True) as live:
+        with Live(console=console, refresh_per_second=max(1.0 / UI_TICK, 1.0),
+                  screen=False, auto_refresh=False, transient=True) as live:
             while True:
                 # Drain key queue
-                while not key_queue.empty():
-                    key = key_queue.get_nowait()
+                while True:
+                    try:
+                        key = key_queue.get_nowait()
+                    except queue.Empty:
+                        break
                     if key == "quit":
                         return
                     elif key == "up":
-                        selected = max(0, selected - 1)
+                        new_selected = max(0, selected - 1)
+                        if new_selected != selected:
+                            selected = new_selected
+                            dirty = True
                     elif key == "down":
                         n = len(state.get("projects", [])) if state else 0
-                        selected = min(selected + 1, max(0, n - 1))
+                        new_selected = min(selected + 1, max(0, n - 1))
+                        if new_selected != selected:
+                            selected = new_selected
+                            dirty = True
 
-                new_state = fetch_state()
-                if new_state:
-                    state = new_state
+                latest_state = None
+                while True:
+                    try:
+                        latest_state = state_queue.get_nowait()
+                    except queue.Empty:
+                        break
+                if latest_state is not None:
+                    state = latest_state
+                    dirty = True
 
                 if not state:
-                    live.update(Panel("[red]Cannot connect to cc-monitor daemon.\n"
-                                      "Run: python monitor.py[/red]",
-                                      title="cc-monitor"))
-                    time.sleep(REFRESH)
+                    if dirty:
+                        live.update(Panel("[red]Cannot connect to cc-monitor daemon.\n"
+                                          "Run: python monitor.py[/red]",
+                                          title="cc-monitor"), refresh=True)
+                        dirty = False
+                    time.sleep(UI_TICK)
+                    continue
+
+                if not dirty:
+                    time.sleep(UI_TICK)
                     continue
 
                 projects = state.get("projects", [])
-                selected = min(selected, max(0, len(projects) - 1))
+                new_selected = min(selected, max(0, len(projects) - 1))
+                if new_selected != selected:
+                    selected = new_selected
 
                 # header
                 total_all = fmt_cost(state.get("total_cost_all_time", 0))
@@ -359,10 +444,13 @@ def run_tui():
                         border_style="bright_black", padding=(0, 1)
                     ),
                 )
-                live.update(full)
-                time.sleep(REFRESH)
+                live.update(full, refresh=True)
+                dirty = False
+                time.sleep(UI_TICK)
     finally:
         stop_event.set()
+        key_thread.join(timeout=0.3)
+        fetch_thread.join(timeout=0.3)
 
 def main():
     if not HAS_RICH:

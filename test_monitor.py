@@ -3,6 +3,7 @@ import json
 import tempfile
 from pathlib import Path
 import time
+from datetime import datetime
 
 import sys
 sys.path.insert(0, str(Path(__file__).parent))
@@ -197,6 +198,48 @@ class TestStatusIndicators:
         state.add_hook_event({"hook_type": "PostToolUse", "timestamp": time.time()})
         snap = state.snapshot()
         assert snap["hook_ok"] is True
+
+    def test_hook_ok_true_with_string_timestamp(self):
+        import monitor as m
+        state = m.State()
+        state.add_hook_event({"hook_type": "PostToolUse", "timestamp": str(time.time())})
+        snap = state.snapshot()
+        assert snap["hook_ok"] is True
+
+    def test_hook_ok_true_with_iso_timestamp(self):
+        import monitor as m
+        state = m.State()
+        state.add_hook_event({
+            "hook_type": "PostToolUse",
+            "timestamp": datetime.now().isoformat(),
+        })
+        snap = state.snapshot()
+        assert snap["hook_ok"] is True
+
+
+class TestTimestampRobustness:
+    """Mixed timestamp formats should never crash snapshot sorting."""
+
+    def test_snapshot_sorts_sessions_with_mixed_last_seen_types(self):
+        state = State()
+        proj = state.get_or_create_project("proj", "proj")
+
+        s_old = Session("old11111", "/proj")
+        s_old.last_seen = "1700000000"
+        proj.sessions[s_old.session_id] = s_old
+
+        s_new = Session("new22222", "/proj")
+        s_new.last_seen = 1800000000.0
+        proj.sessions[s_new.session_id] = s_new
+
+        s_bad = Session("bad33333", "/proj")
+        s_bad.last_seen = "not-a-timestamp"
+        proj.sessions[s_bad.session_id] = s_bad
+
+        snap = state.snapshot()
+        sessions = snap["projects"][0]["sessions"]
+
+        assert [s["id"] for s in sessions] == ["new22222", "old11111", "bad33333"]
 
 
 # ── Fix #8: field rename ───────────────────────────────────────────────────
