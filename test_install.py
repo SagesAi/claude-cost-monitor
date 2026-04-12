@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 
 import install as inst
+import pytest
 
 
 def _load_json(path: Path) -> dict:
@@ -66,3 +67,25 @@ def test_run_install_is_idempotent_no_duplicate_rule(tmp_path, monkeypatch):
         if hook.get("type") == "command"
     ]
     assert commands.count(f"bash {claude_dir / inst.HOOK_FILENAME}") == 1
+
+
+def test_main_supports_dry_run_without_writing(tmp_path, capsys):
+    claude_dir = tmp_path / ".claude"
+
+    rc = inst.main(["--dry-run", "--claude-dir", str(claude_dir)])
+    assert rc == 0
+    assert not claude_dir.exists()
+
+    captured = capsys.readouterr()
+    assert "dry-run" in captured.out
+    assert "would create" in captured.out
+
+
+def test_main_help(capsys):
+    with pytest.raises(SystemExit) as exc:
+        inst.main(["--help"])
+    assert exc.value.code == 0
+
+    captured = capsys.readouterr()
+    assert "--dry-run" in captured.out
+    assert "--claude-dir" in captured.out

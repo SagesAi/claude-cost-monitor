@@ -59,6 +59,12 @@ python tui.py
 - `cc-monitor`：启动后台 monitor
 - `cc-monitor-tui`：启动终端 UI
 
+安装器还支持：
+
+- `cc-monitor-install --help`
+- `cc-monitor-install --dry-run`
+- `cc-monitor-install --claude-dir /path/to/.claude`
+
 ## UI 说明
 
 ```

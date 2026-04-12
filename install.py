@@ -9,6 +9,7 @@ What this script does:
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import shutil
@@ -20,9 +21,11 @@ from pathlib import Path
 HOOK_FILENAME = "cc-monitor-post_tool_use.sh"
 
 
-def get_claude_dir() -> Path:
-    override = os.environ.get("CC_MONITOR_CLAUDE_DIR")
-    return Path(override).expanduser() if override else Path.home() / ".claude"
+def get_claude_dir(override: str | Path | None = None) -> Path:
+    if override is not None:
+        return Path(override).expanduser()
+    env_override = os.environ.get("CC_MONITOR_CLAUDE_DIR")
+    return Path(env_override).expanduser() if env_override else Path.home() / ".claude"
 
 
 def build_post_tool_use_rule(command: str) -> dict:
@@ -94,18 +97,38 @@ def install_hook_script(src: Path, dst: Path):
     dst.chmod(mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
 
-def run_install() -> int:
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="cc-monitor-install",
+        description="Install cc-monitor hook into Claude Code settings.",
+    )
+    parser.add_argument(
+        "--claude-dir",
+        default=None,
+        help="Target Claude config directory. Defaults to $CC_MONITOR_CLAUDE_DIR or ~/.claude.",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Show what would change without writing files.",
+    )
+    return parser
+
+
+def run_install(claude_dir_override: str | Path | None = None, dry_run: bool = False) -> int:
     repo_root = Path(__file__).resolve().parent
     src_script = repo_root / "post_tool_use.sh"
     if not src_script.exists():
         print(f"ERROR: missing hook script: {src_script}", file=sys.stderr)
         return 1
 
-    claude_dir = get_claude_dir()
-    claude_dir.mkdir(parents=True, exist_ok=True)
+    claude_dir = get_claude_dir(claude_dir_override)
+    if not dry_run:
+        claude_dir.mkdir(parents=True, exist_ok=True)
 
     dst_script = claude_dir / HOOK_FILENAME
-    install_hook_script(src_script, dst_script)
+    if not dry_run:
+        install_hook_script(src_script, dst_script)
 
     settings_path = claude_dir / "settings.json"
     try:
@@ -116,18 +139,23 @@ def run_install() -> int:
 
     command = f"bash {dst_script}"
     changed = ensure_post_tool_use_hook(settings, command)
+    settings_existed = settings_path.exists()
 
     backup = None
-    if changed:
-        if settings_path.exists():
+    if changed and not dry_run:
+        if settings_existed:
             backup = backup_file(settings_path)
         write_settings(settings_path, settings)
 
-    print("cc-monitor install complete.")
+    print("cc-monitor install dry-run." if dry_run else "cc-monitor install complete.")
     print(f"  Claude dir : {claude_dir}")
     print(f"  Hook script: {dst_script}")
     if changed:
-        print(f"  settings   : {settings_path} (updated)")
+        if dry_run:
+            action = "would update" if settings_existed else "would create"
+        else:
+            action = "updated"
+        print(f"  settings   : {settings_path} ({action})")
         if backup:
             print(f"  backup     : {backup}")
     else:
@@ -135,8 +163,9 @@ def run_install() -> int:
     return 0
 
 
-def main() -> int:
-    return run_install()
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    return run_install(claude_dir_override=args.claude_dir, dry_run=args.dry_run)
 
 
 if __name__ == "__main__":
