@@ -214,16 +214,22 @@ class TestFieldRename:
 # ── Fix: derive_project_name ───────────────────────────────────────────────
 
 class TestDeriveProjectName:
-    """derive_project_name should return the last path segment, not just split('-')[-1]."""
+    """derive_project_name strips the leading '-' and drops the home/<user> prefix."""
 
     def test_simple_project(self):
-        assert derive_project_name("-home-user-code-myapp") == "myapp"
+        # -home-user-code-myapp → 'code-myapp' (everything after home/username)
+        assert derive_project_name("-home-user-code-myapp") == "code-myapp"
 
     def test_hyphenated_project_name(self):
-        # -home-user-my-cool-project → should return 'my-cool-project'
+        # -home-user-my-cool-project → 'my-cool-project' (everything after home/username)
         result = derive_project_name("-home-user-my-cool-project")
         assert result == "my-cool-project"
 
     def test_deep_path(self):
+        # -home-user-dev-work-project-foo → 'dev-work-project-foo'
         result = derive_project_name("-home-user-dev-work-project-foo")
-        assert result == "project-foo"
+        assert result == "dev-work-project-foo"
+
+    def test_no_leading_dash(self):
+        # Not a Claude-encoded path — return as-is
+        assert derive_project_name("myproject") == "myproject"

@@ -235,15 +235,38 @@ STATE = State()
 # ── JSONL parser ───────────────────────────────────────────────────────────
 
 def derive_project_name(proj_path_str: str) -> str:
-    """Turn ~/.claude/projects/-home-user-code-myapp into 'myapp'."""
+    """Turn a Claude-encoded path like -home-user-code-myapp into 'myapp'.
+
+    Claude Code encodes an absolute project path by replacing every '/' with '-'
+    and prepending a leading '-'. To recover the project name we strip the
+    leading '-', then drop the known prefix segments (empty, 'home', username)
+    and return whatever remains, re-joining with '-' to preserve hyphens that
+    were originally part of the project directory name.
+    """
     last = proj_path_str.rstrip("/").split("/")[-1]
-    # Claude hashes dirs as -home-user-path-to-project
-    parts = last.split("-")
-    # Return last meaningful segment
-    for p in reversed(parts):
-        if p and p not in ("", "home"):
-            return p
-    return last
+    if not last.startswith("-"):
+        return last
+
+    # Strip the leading '-' then split on '-'
+    parts = last.lstrip("-").split("-")
+
+    # Skip the system-path prefix: typically ['home', '<user>', ...]
+    # Find the index past the home/<username> prefix by skipping the first
+    # segment if it's 'home' and the second segment (username), then return
+    # the rest joined with '-'.
+    if len(parts) >= 3 and parts[0] == "home":
+        meaningful = parts[2:]  # drop 'home' and '<username>'
+    elif len(parts) >= 2 and parts[0] in ("", "home"):
+        meaningful = parts[1:]
+    else:
+        meaningful = parts
+
+    # Remove any trailing/leading empty segments
+    meaningful = [p for p in meaningful if p]
+    if not meaningful:
+        return last
+
+    return "-".join(meaningful)
 
 def parse_jsonl_file(filepath: Path, session: Session):
     """Read new lines from a JSONL file and update session state."""
