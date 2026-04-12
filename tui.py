@@ -5,20 +5,22 @@ Fetches state from monitor.py's HTTP API and renders with rich.
 """
 
 import sys
+import tty
+import termios
 import time
 import json
+import threading
+import queue
 import urllib.request
 import urllib.error
 from datetime import datetime
 
 try:
-    from rich.console import Console
+    from rich.console import Console, Group
     from rich.table import Table
     from rich.panel import Panel
     from rich.columns import Columns
     from rich.text import Text
-    from rich.progress import Progress, BarColumn, TextColumn
-    from rich.layout import Layout
     from rich.live import Live
     from rich import box
     HAS_RICH = True
@@ -242,74 +244,125 @@ def render_project_detail(p: dict) -> list:
 
     return panels
 
+# ── keyboard reader ────────────────────────────────────────────────────────
+
+def _read_keys(key_queue: queue.Queue, stop_event: threading.Event):
+    """Background thread: put single keystrokes into key_queue.
+
+    Reads stdin in raw (cbreak) mode so arrow keys and 'q' are available
+    without waiting for Enter. Restores terminal settings on exit.
+    """
+    fd = sys.stdin.fileno()
+    try:
+        old_settings = termios.tcgetattr(fd)
+    except termios.error:
+        return  # not a real tty (e.g. in tests) — silently do nothing
+
+    try:
+        tty.setcbreak(fd)
+        while not stop_event.is_set():
+            ch = sys.stdin.read(1)
+            if not ch:
+                break
+            # Arrow keys send ESC [ A/B sequences; read the rest
+            if ch == "\x1b":
+                ch2 = sys.stdin.read(1)
+                ch3 = sys.stdin.read(1)
+                if ch2 == "[":
+                    if ch3 == "A":
+                        key_queue.put("up")
+                    elif ch3 == "B":
+                        key_queue.put("down")
+            elif ch in ("q", "Q", "\x03"):  # q, Q, Ctrl+C
+                key_queue.put("quit")
+    except Exception:
+        pass
+    finally:
+        try:
+            termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
+        except Exception:
+            pass
+
+
 # ── main loop ──────────────────────────────────────────────────────────────
 
 def run_tui():
-    selected = 0
-    state    = None
+    from rich.console import Group as RichGroup
 
-    with Live(console=console, refresh_per_second=1/REFRESH,
-              screen=True, auto_refresh=True) as live:
-        while True:
-            new_state = fetch_state()
-            if new_state:
-                state = new_state
+    selected    = 0
+    state       = None
+    key_queue   = queue.Queue()
+    stop_event  = threading.Event()
 
-            layout = Layout()
+    key_thread = threading.Thread(target=_read_keys, args=(key_queue, stop_event), daemon=True)
+    key_thread.start()
 
-            if not state:
-                live.update(Panel("[red]Cannot connect to cc-monitor daemon.\n"
-                                  "Run: python src/monitor.py[/red]",
-                                  title="cc-monitor"))
+    try:
+        with Live(console=console, refresh_per_second=1/REFRESH,
+                  screen=True, auto_refresh=True) as live:
+            while True:
+                # Drain key queue
+                while not key_queue.empty():
+                    key = key_queue.get_nowait()
+                    if key == "quit":
+                        return
+                    elif key == "up":
+                        selected = max(0, selected - 1)
+                    elif key == "down":
+                        n = len(state.get("projects", [])) if state else 0
+                        selected = min(selected + 1, max(0, n - 1))
+
+                new_state = fetch_state()
+                if new_state:
+                    state = new_state
+
+                if not state:
+                    live.update(Panel("[red]Cannot connect to cc-monitor daemon.\n"
+                                      "Run: python monitor.py[/red]",
+                                      title="cc-monitor"))
+                    time.sleep(REFRESH)
+                    continue
+
+                projects = state.get("projects", [])
+                selected = min(selected, max(0, len(projects) - 1))
+
+                # header
+                total_all = fmt_cost(state.get("total_cost_all_time", 0))
+                hook_ok  = "[green]● hook[/green]" if state.get("hook_ok") else "[red]✗ hook[/red]"
+                jsonl_ok = "[green]● jsonl[/green]" if state.get("jsonl_ok") else "[red]✗ jsonl[/red]"
+                updated  = fmt_time(state.get("updated_at"))
+
+                header = Text()
+                header.append("cc-monitor", style="bold white")
+                header.append(f"  {hook_ok}  {jsonl_ok}", style="")
+                header.append(f"  [dim]refreshed {updated}[/dim]")
+                header.append(f"  [dim]total (all time):[/dim] [green]{total_all}[/green]")
+
+                # left panel: project list
+                proj_table = render_project_list(projects, selected)
+                left = Panel(proj_table, title="[dim]projects[/dim]",
+                             border_style="bright_black", width=36)
+
+                # right panel: detail
+                if projects:
+                    right_content = Group(*render_project_detail(projects[selected]))
+                    right = Panel(right_content, border_style="bright_black")
+                else:
+                    right = Panel("[dim]No projects found.\nMake sure Claude Code has been used.[/dim]",
+                                  border_style="bright_black")
+
+                full = RichGroup(
+                    Panel(header, border_style="bright_black", padding=(0, 1)),
+                    Columns([left, right], expand=True),
+                    Panel(
+                        Text(f"[dim]↑↓ select project  ·  q quit  ·  refreshes every {REFRESH}s[/dim]"),
+                        border_style="bright_black", padding=(0, 1)
+                    ),
+                )
+                live.update(full)
                 time.sleep(REFRESH)
-                continue
-
-            projects = state.get("projects", [])
-            selected = min(selected, max(0, len(projects) - 1))
-
-            # Build display
-            lines = []
-
-            # header
-            total_today = fmt_cost(state.get("total_cost_all_time", 0))
-            hook_ok  = "[green]● hook[/green]" if state.get("hook_ok") else "[red]✗ hook[/red]"
-            jsonl_ok = "[green]● jsonl[/green]" if state.get("jsonl_ok") else "[red]✗ jsonl[/red]"
-            updated  = fmt_time(state.get("updated_at"))
-
-            header = Text()
-            header.append("cc-monitor", style="bold white")
-            header.append(f"  {hook_ok}  {jsonl_ok}", style="")
-            header.append(f"  [dim]refreshed {updated}[/dim]")
-            header.append(f"  [dim]total (all time):[/dim] [green]{total_today}[/green]")
-
-            from rich.columns import Columns as RichColumns
-
-            # left panel: project list
-            proj_table = render_project_list(projects, selected)
-            left = Panel(proj_table, title="[dim]projects[/dim]",
-                         border_style="bright_black", width=36)
-
-            # right panel: detail
-            if projects:
-                detail_panels = render_project_detail(projects[selected])
-                from rich.console import Group
-                right_content = Group(*detail_panels)
-                right = Panel(right_content, border_style="bright_black")
-            else:
-                right = Panel("[dim]No projects found.\nMake sure Claude Code has been used.[/dim]",
-                              border_style="bright_black")
-
-            from rich.console import Group as RichGroup
-            full = RichGroup(
-                Panel(header, border_style="bright_black", padding=(0, 1)),
-                Columns([left, right], expand=True),
-                Panel(
-                    Text(f"[dim]↑↓ select project  ·  q quit  ·  refreshes every {REFRESH}s[/dim]"),
-                    border_style="bright_black", padding=(0, 1)
-                ),
-            )
-            live.update(full)
-            time.sleep(REFRESH)
+    finally:
+        stop_event.set()
 
 def main():
     if not HAS_RICH:
