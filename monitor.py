@@ -300,21 +300,18 @@ def parse_jsonl_file(filepath: Path, session: Session):
             cr_tok  = usage.get("cache_read_input_tokens", 0)
             cw_tok  = usage.get("cache_creation_input_tokens", 0)
 
-            delta_in  = max(0, inp_tok  - session.total_input)
-            delta_out = max(0, out_tok  - session.total_output)
-            delta_cr  = max(0, cr_tok   - session.cache_read)
-            delta_cw  = max(0, cw_tok   - session.cache_write)
+            # Each JSONL entry contains per-message usage (not cumulative totals).
+            # Sum directly — do not use monotonic-max deltas.
+            session.total_input  += inp_tok
+            session.total_output += out_tok
+            session.cache_read   += cr_tok
+            session.cache_write  += cw_tok
 
-            session.total_input  = max(session.total_input,  inp_tok)
-            session.total_output = max(session.total_output, out_tok)
-            session.cache_read   = max(session.cache_read,   cr_tok)
-            session.cache_write  = max(session.cache_write,  cw_tok)
-
-            delta_tokens = delta_in + delta_out
+            delta_tokens = inp_tok + out_tok
             delta_cost   = calc_cost({
-                "input_tokens": delta_in, "output_tokens": delta_out,
-                "cache_read_input_tokens": delta_cr,
-                "cache_creation_input_tokens": delta_cw,
+                "input_tokens": inp_tok, "output_tokens": out_tok,
+                "cache_read_input_tokens": cr_tok,
+                "cache_creation_input_tokens": cw_tok,
             }, session.model)
 
             session.total_cost += delta_cost

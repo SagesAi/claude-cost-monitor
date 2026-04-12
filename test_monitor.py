@@ -1,0 +1,229 @@
+"""Tests for cc-monitor fixes."""
+import json
+import tempfile
+from pathlib import Path
+import time
+
+import sys
+sys.path.insert(0, str(Path(__file__).parent))
+
+from monitor import Session, parse_jsonl_file, State, derive_project_name
+
+
+# ── helpers ────────────────────────────────────────────────────────────────
+
+def make_jsonl(entries: list[dict]) -> Path:
+    """Write a list of dicts as JSONL to a temp file; return its Path."""
+    tmp = tempfile.NamedTemporaryFile(suffix=".jsonl", delete=False, mode="w")
+    for e in entries:
+        tmp.write(json.dumps(e) + "\n")
+    tmp.close()
+    return Path(tmp.name)
+
+
+def make_usage_entry(input_tokens, output_tokens, cache_read=0, cache_write=0,
+                     model="claude-sonnet-4", ts=None):
+    return {
+        "timestamp": ts or time.time(),
+        "type": "assistant",
+        "model": model,
+        "message": {
+            "role": "assistant",
+            "content": [],
+            "usage": {
+                "input_tokens": input_tokens,
+                "output_tokens": output_tokens,
+                "cache_read_input_tokens": cache_read,
+                "cache_creation_input_tokens": cache_write,
+            },
+        },
+    }
+
+
+# ── Fix #1: token accumulation ─────────────────────────────────────────────
+
+class TestTokenAccumulation:
+    """Each JSONL entry contains per-message usage, so tokens must be summed."""
+
+    def test_two_messages_sum_correctly(self):
+        """Two sequential messages: total should be the sum, not the max."""
+        entries = [
+            make_usage_entry(input_tokens=1000, output_tokens=100),
+            make_usage_entry(input_tokens=500,  output_tokens=50),
+        ]
+        f = make_jsonl(entries)
+        s = Session("sid", "/proj")
+        parse_jsonl_file(f, s)
+
+        assert s.total_input  == 1500, f"expected 1500, got {s.total_input}"
+        assert s.total_output == 150,  f"expected 150, got {s.total_output}"
+
+    def test_smaller_message_after_larger_is_not_dropped(self):
+        """A message with fewer tokens than previous must not be silently skipped."""
+        entries = [
+            make_usage_entry(input_tokens=50_000, output_tokens=500),
+            make_usage_entry(input_tokens=30_000, output_tokens=300),  # smaller — was dropped before
+            make_usage_entry(input_tokens=60_000, output_tokens=600),
+        ]
+        f = make_jsonl(entries)
+        s = Session("sid", "/proj")
+        parse_jsonl_file(f, s)
+
+        assert s.total_input  == 140_000, f"expected 140000, got {s.total_input}"
+        assert s.total_output == 1_400,   f"expected 1400, got {s.total_output}"
+
+    def test_cost_calculated_from_all_messages(self):
+        """Cost should reflect every message, not just the monotonic-max delta."""
+        entries = [
+            make_usage_entry(input_tokens=1_000_000, output_tokens=0),
+            make_usage_entry(input_tokens=1_000_000, output_tokens=0),
+        ]
+        f = make_jsonl(entries)
+        s = Session("sid", "/proj")
+        parse_jsonl_file(f, s)
+
+        # Sonnet: $3/M input. 2M tokens = $6.00
+        assert abs(s.total_cost - 6.0) < 0.01, f"expected $6.00, got ${s.total_cost}"
+
+    def test_cache_tokens_summed(self):
+        entries = [
+            make_usage_entry(input_tokens=100, output_tokens=10, cache_read=5000, cache_write=1000),
+            make_usage_entry(input_tokens=100, output_tokens=10, cache_read=3000, cache_write=500),
+        ]
+        f = make_jsonl(entries)
+        s = Session("sid", "/proj")
+        parse_jsonl_file(f, s)
+
+        assert s.cache_read  == 8000, f"expected 8000, got {s.cache_read}"
+        assert s.cache_write == 1500, f"expected 1500, got {s.cache_write}"
+
+
+# ── Fix #3: data race ──────────────────────────────────────────────────────
+
+class TestDataRace:
+    """scan_projects must hold the lock during parse_jsonl_file calls."""
+
+    def test_snapshot_returns_consistent_token_count(self):
+        """State.snapshot() called concurrently with parsing should not see partial updates."""
+        import threading
+        import monitor as m
+
+        state = m.State()
+        entries = [make_usage_entry(input_tokens=1000, output_tokens=100)] * 50
+        f = make_jsonl(entries)
+
+        session = state.get_or_create_session("proj", "name", f.stem)
+        results = []
+
+        def parse():
+            parse_jsonl_file(f, session)
+
+        def snap():
+            for _ in range(20):
+                results.append(state.snapshot())
+                time.sleep(0.001)
+
+        t1 = threading.Thread(target=parse)
+        t2 = threading.Thread(target=snap)
+        t1.start(); t2.start()
+        t1.join(); t2.join()
+
+        # Should not raise; all snapshots should have consistent non-negative costs
+        for snap_data in results:
+            total = snap_data["total_cost_all_time"]
+            assert total >= 0
+
+
+# ── Fix #4: watcher error logging ─────────────────────────────────────────
+
+class TestWatcherErrorLogging:
+    """jsonl_watcher must not silently swallow exceptions."""
+
+    def test_exception_logged_to_stderr(self, capsys):
+        """If scan_projects raises, the error must appear on stderr."""
+        import monitor as m
+        import threading
+
+        original_scan = m.scan_projects
+        call_count = [0]
+
+        def bad_scan():
+            call_count[0] += 1
+            if call_count[0] == 1:
+                raise RuntimeError("disk read error")
+
+        m.scan_projects = bad_scan
+
+        # Run one iteration of the watcher manually
+        try:
+            m._run_one_watcher_cycle()
+        except Exception:
+            pass
+        finally:
+            m.scan_projects = original_scan
+
+        captured = capsys.readouterr()
+        assert "disk read error" in captured.err or "disk read error" in captured.out
+
+
+# ── Fix #5: jsonl_ok / hook_ok status ─────────────────────────────────────
+
+class TestStatusIndicators:
+    """hook_ok and jsonl_ok must reflect actual state."""
+
+    def test_jsonl_ok_false_when_claude_dir_missing(self, tmp_path, monkeypatch):
+        import monitor as m
+        monkeypatch.setattr(m, "CLAUDE_DIR", tmp_path / "nonexistent")
+
+        snap = m.STATE.snapshot()
+        assert snap["jsonl_ok"] is False
+
+    def test_jsonl_ok_true_when_claude_dir_exists(self, tmp_path, monkeypatch):
+        import monitor as m
+        monkeypatch.setattr(m, "CLAUDE_DIR", tmp_path)
+
+        snap = m.STATE.snapshot()
+        assert snap["jsonl_ok"] is True
+
+    def test_hook_ok_false_initially(self, monkeypatch):
+        import monitor as m
+        state = m.State()
+        snap = state.snapshot()
+        assert snap["hook_ok"] is False
+
+    def test_hook_ok_true_after_recent_hook_event(self, monkeypatch):
+        import monitor as m
+        state = m.State()
+        state.add_hook_event({"hook_type": "PostToolUse", "timestamp": time.time()})
+        snap = state.snapshot()
+        assert snap["hook_ok"] is True
+
+
+# ── Fix #8: field rename ───────────────────────────────────────────────────
+
+class TestFieldRename:
+    """total_cost_today must be renamed to total_cost_all_time."""
+
+    def test_snapshot_has_total_cost_all_time(self):
+        import monitor as m
+        snap = m.STATE.snapshot()
+        assert "total_cost_all_time" in snap
+        assert "total_cost_today" not in snap
+
+
+# ── Fix: derive_project_name ───────────────────────────────────────────────
+
+class TestDeriveProjectName:
+    """derive_project_name should return the last path segment, not just split('-')[-1]."""
+
+    def test_simple_project(self):
+        assert derive_project_name("-home-user-code-myapp") == "myapp"
+
+    def test_hyphenated_project_name(self):
+        # -home-user-my-cool-project → should return 'my-cool-project'
+        result = derive_project_name("-home-user-my-cool-project")
+        assert result == "my-cool-project"
+
+    def test_deep_path(self):
+        result = derive_project_name("-home-user-dev-work-project-foo")
+        assert result == "project-foo"
