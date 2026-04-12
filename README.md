@@ -17,7 +17,7 @@
 
 - **monitor.py** — 后台守护进程，tail JSONL + 接收 hook 事件，聚合数据
 - **tui.py** — 终端 UI，每 2s 从 monitor 拉取状态渲染
-- **hooks/** — 注入到 Claude Code 的 PostToolUse shell script
+- **post_tool_use.sh** — Claude Code 的 PostToolUse hook 脚本（安装时会复制到 `~/.claude/`）
 
 ## 安装
 
@@ -29,35 +29,19 @@ pip install rich
 git clone ... cc-monitor
 cd cc-monitor
 
-# 3. 配置 hook（在你的项目目录或全局）
-# 编辑 ~/.claude/settings.json，加入：
-```
+# 3. 一键安装 hook：
+#    - 自动复制脚本到 ~/.claude/cc-monitor-post_tool_use.sh
+#    - 自动合并 ~/.claude/settings.json 的 PostToolUse 配置
+python install.py
 
-```json
-{
-  "hooks": {
-    "PostToolUse": [
-      {
-        "matcher": ".*",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "bash /absolute/path/to/cc-monitor/hooks/post_tool_use.sh"
-          }
-        ]
-      }
-    ]
-  }
-}
-```
-
-```bash
 # 4. 启动 monitor 守护进程（后台）
-python src/monitor.py &
+python monitor.py &
 
 # 5. 启动 TUI（新开终端）
-python src/tui.py
+python tui.py
 ```
+
+如果你希望手动配置，可参考 [settings.json.template](/Users/zhouyibo/dev/claude_code_cost/settings.json.template)。
 
 ## UI 说明
 

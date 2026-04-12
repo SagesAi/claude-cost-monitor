@@ -23,12 +23,13 @@ def make_jsonl(entries: list[dict]) -> Path:
 
 
 def make_usage_entry(input_tokens, output_tokens, cache_read=0, cache_write=0,
-                     model="claude-sonnet-4", ts=None):
+                     model="claude-sonnet-4", ts=None, msg_id=None):
     return {
         "timestamp": ts or time.time(),
         "type": "assistant",
         "model": model,
         "message": {
+            **({"id": msg_id} if msg_id else {}),
             "role": "assistant",
             "content": [],
             "usage": {
@@ -98,6 +99,35 @@ class TestTokenAccumulation:
         assert s.cache_read  == 8000, f"expected 8000, got {s.cache_read}"
         assert s.cache_write == 1500, f"expected 1500, got {s.cache_write}"
 
+    def test_duplicate_entries_same_message_id_count_once(self):
+        """Repeated usage lines for the same message id must not be double-counted."""
+        entries = [
+            make_usage_entry(input_tokens=1000, output_tokens=100, cache_read=5000, msg_id="m1"),
+            make_usage_entry(input_tokens=1000, output_tokens=100, cache_read=5000, msg_id="m1"),
+            make_usage_entry(input_tokens=1000, output_tokens=100, cache_read=5000, msg_id="m1"),
+        ]
+        f = make_jsonl(entries)
+        s = Session("sid", "/proj")
+        parse_jsonl_file(f, s)
+
+        assert s.total_input == 1000, f"expected 1000, got {s.total_input}"
+        assert s.total_output == 100, f"expected 100, got {s.total_output}"
+        assert s.cache_read == 5000, f"expected 5000, got {s.cache_read}"
+
+    def test_same_message_id_with_increasing_usage_counts_delta(self):
+        """If same message id is re-emitted with larger usage, count only the increment."""
+        entries = [
+            make_usage_entry(input_tokens=1000, output_tokens=100, cache_read=1000, msg_id="m1"),
+            make_usage_entry(input_tokens=1300, output_tokens=150, cache_read=1200, msg_id="m1"),
+        ]
+        f = make_jsonl(entries)
+        s = Session("sid", "/proj")
+        parse_jsonl_file(f, s)
+
+        assert s.total_input == 1300, f"expected 1300, got {s.total_input}"
+        assert s.total_output == 150, f"expected 150, got {s.total_output}"
+        assert s.cache_read == 1200, f"expected 1200, got {s.cache_read}"
+
 
 # ── Fix #3: data race ──────────────────────────────────────────────────────
 
@@ -133,6 +163,41 @@ class TestDataRace:
         for snap_data in results:
             total = snap_data["total_cost_all_time"]
             assert total >= 0
+
+    def test_scan_projects_includes_subagent_jsonl(self, tmp_path, monkeypatch):
+        """scan_projects should parse both root and subagents/*.jsonl files."""
+        import monitor as m
+
+        # project/
+        #   main-session.jsonl
+        #   main-session/subagents/agent-xxx.jsonl
+        proj_dir = tmp_path / "-home-user-myproj"
+        proj_dir.mkdir(parents=True, exist_ok=True)
+        main_jsonl = proj_dir / "main-session.jsonl"
+        main_jsonl.write_text("", encoding="utf-8")
+
+        subagent_dir = proj_dir / "main-session" / "subagents"
+        subagent_dir.mkdir(parents=True, exist_ok=True)
+        sub_jsonl = subagent_dir / "agent-abc.jsonl"
+        sub_jsonl.write_text("", encoding="utf-8")
+
+        monkeypatch.setattr(m, "CLAUDE_DIR", tmp_path)
+        monkeypatch.setattr(m, "STATE", m.State())
+
+        called = []
+        original_parse = m.parse_jsonl_file
+
+        def fake_parse(filepath, session):
+            called.append(Path(filepath))
+
+        monkeypatch.setattr(m, "parse_jsonl_file", fake_parse)
+        try:
+            m.scan_projects()
+        finally:
+            monkeypatch.setattr(m, "parse_jsonl_file", original_parse)
+
+        assert main_jsonl in called
+        assert sub_jsonl in called
 
 
 # ── Fix #4: watcher error logging ─────────────────────────────────────────
@@ -252,6 +317,21 @@ class TestFieldRename:
         snap = m.STATE.snapshot()
         assert "total_cost_all_time" in snap
         assert "total_cost_today" not in snap
+
+    def test_snapshot_has_billable_tokens(self):
+        state = State()
+        proj = state.get_or_create_project("proj", "proj")
+        s = Session("sid", "/proj")
+        s.total_input = 100
+        s.total_output = 20
+        s.cache_read = 300
+        s.cache_write = 40
+        proj.sessions[s.session_id] = s
+
+        snap = state.snapshot()
+        p = snap["projects"][0]
+        assert p["total_tokens"] == 120
+        assert p["billable_tokens"] == 460
 
 
 # ── Fix: derive_project_name ───────────────────────────────────────────────

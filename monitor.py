@@ -121,6 +121,9 @@ class Session:
 
         self.bash_count      = 0
         self.last_jsonl_pos  = 0
+        # Track already-accounted usage by message id to avoid double counting
+        # repeated assistant entries for the same logical message.
+        self._usage_by_message_id: dict[str, tuple[int, int, int, int]] = {}
 
     @property
     def total_tokens(self):
@@ -139,6 +142,13 @@ class Project:
     @property
     def total_tokens(self):
         return sum(s.total_tokens for s in self.sessions.values())
+
+    @property
+    def billable_tokens(self):
+        return sum(
+            s.total_input + s.total_output + s.cache_read + s.cache_write
+            for s in self.sessions.values()
+        )
 
     @property
     def total_cost(self):
@@ -236,6 +246,7 @@ class State:
                     "name":          proj.name,
                     "path":          proj.path,
                     "total_tokens":  proj.total_tokens,
+                    "billable_tokens": proj.billable_tokens,
                     "total_cost":    round(proj.total_cost, 4),
                     "session_count": proj.session_count,
                     "compact_count": proj.compact_count,
@@ -355,15 +366,45 @@ def parse_jsonl_file(filepath: Path, session: Session):
                         desc = str(inp.get("query", ""))[:80]
 
         # Usage / token counting
-        usage = entry.get("message", {}).get("usage") or entry.get("usage")
-        if usage and isinstance(usage, dict):
-            inp_tok = usage.get("input_tokens", 0)
-            out_tok = usage.get("output_tokens", 0)
-            cr_tok  = usage.get("cache_read_input_tokens", 0)
-            cw_tok  = usage.get("cache_creation_input_tokens", 0)
+        message_obj = entry.get("message", {})
+        if not isinstance(message_obj, dict):
+            message_obj = {}
 
-            # Each JSONL entry contains per-message usage (not cumulative totals).
-            # Sum directly — do not use monotonic-max deltas.
+        usage = message_obj.get("usage") or entry.get("usage")
+        if usage and isinstance(usage, dict):
+            raw_inp_tok = int(usage.get("input_tokens", 0) or 0)
+            raw_out_tok = int(usage.get("output_tokens", 0) or 0)
+            raw_cr_tok  = int(usage.get("cache_read_input_tokens", 0) or 0)
+            raw_cw_tok  = int(usage.get("cache_creation_input_tokens", 0) or 0)
+
+            inp_tok = raw_inp_tok
+            out_tok = raw_out_tok
+            cr_tok  = raw_cr_tok
+            cw_tok  = raw_cw_tok
+
+            message_id = message_obj.get("id")
+            if message_id:
+                prev = session._usage_by_message_id.get(message_id)
+                if prev is not None:
+                    # Same logical message may be logged repeatedly.
+                    # Count only positive deltas beyond what we've seen.
+                    inp_tok = max(0, raw_inp_tok - prev[0])
+                    out_tok = max(0, raw_out_tok - prev[1])
+                    cr_tok  = max(0, raw_cr_tok - prev[2])
+                    cw_tok  = max(0, raw_cw_tok - prev[3])
+                    session._usage_by_message_id[message_id] = (
+                        max(prev[0], raw_inp_tok),
+                        max(prev[1], raw_out_tok),
+                        max(prev[2], raw_cr_tok),
+                        max(prev[3], raw_cw_tok),
+                    )
+                else:
+                    session._usage_by_message_id[message_id] = (
+                        raw_inp_tok, raw_out_tok, raw_cr_tok, raw_cw_tok
+                    )
+
+            # Usage is per logical message, but some runtimes emit repeated
+            # entries for the same message id. We account only the unseen delta.
             session.total_input  += inp_tok
             session.total_output += out_tok
             session.cache_read   += cr_tok
@@ -377,7 +418,7 @@ def parse_jsonl_file(filepath: Path, session: Session):
             }, session.model)
 
             session.total_cost += delta_cost
-            session.context_now = inp_tok  # approximate
+            session.context_now = raw_inp_tok  # approximate
 
             # Attribute to last known tool
             if delta_tokens > 0 and last_tool_use:
@@ -441,7 +482,13 @@ def scan_projects():
         proj_path = proj_dir.name
         display   = derive_project_name(proj_path)
 
-        for jsonl_file in proj_dir.glob("*.jsonl"):
+        jsonl_files = list(proj_dir.glob("*.jsonl"))
+        # Claude can persist delegated agent usage under:
+        #   <project>/<main-session-id>/subagents/*.jsonl
+        # Include these files so totals match Claude's /cost output.
+        jsonl_files.extend(proj_dir.glob("*/subagents/*.jsonl"))
+
+        for jsonl_file in jsonl_files:
             session_id = jsonl_file.stem
 
             # Hold the lock for the entire parse so snapshot() never reads

@@ -40,7 +40,7 @@ console = Console()
 
 def fmt_tokens(n: int) -> str:
     if n < 0:
-        return f"[yellow]-{fmt_tokens(-n)}[/yellow]"
+        return f"-{fmt_tokens(-n)}"
     if n >= 1_000_000:
         return f"{n/1_000_000:.2f}M"
     if n >= 1_000:
@@ -138,13 +138,15 @@ def render_project_list(projects: list, selected: int) -> Table:
               expand=True, padding=(0, 1))
     t.add_column("project", style="bold", min_width=14)
     t.add_column("sessions", justify="right", style="dim", min_width=7)
-    t.add_column("tokens",   justify="right", min_width=7)
+    t.add_column("i/o tok",  justify="right", min_width=7)
     t.add_column("cost",     justify="right", min_width=6)
 
     for i, p in enumerate(projects):
-        live_dot = "[green]● [/green]" if p.get("has_active") else "  "
         name_txt = Text()
-        name_txt.append(live_dot)
+        if p.get("has_active"):
+            name_txt.append("● ", style="green")
+        else:
+            name_txt.append("  ")
         name_txt.append(p["name"], style="bold white" if i == selected else "white")
         row_style = "on grey15" if i == selected else ""
         t.add_row(
@@ -159,19 +161,27 @@ def render_project_list(projects: list, selected: int) -> Table:
 def render_project_detail(p: dict) -> list:
     panels = []
 
+    def metric_cell(value: str, label: str, value_style: str) -> Text:
+        t = Text()
+        t.append(value + "\n", style=value_style)
+        t.append(label, style="dim")
+        return t
+
     # ── metrics row ──
     metrics = Table(box=None, show_header=False, expand=True, padding=(0, 2))
     metrics.add_column(justify="center")
     metrics.add_column(justify="center")
     metrics.add_column(justify="center")
     metrics.add_column(justify="center")
+    metrics.add_column(justify="center")
     metrics.add_row(
-        f"[cyan]{fmt_tokens(p['total_tokens'])}[/cyan]\n[dim]total tokens[/dim]",
-        f"[green]{fmt_cost(p['total_cost'])}[/green]\n[dim]total cost[/dim]",
-        f"[white]{p['session_count']}[/white]\n[dim]sessions[/dim]",
-        f"[yellow]{p['compact_count']}×[/yellow]\n[dim]compacted[/dim]",
+        metric_cell(fmt_tokens(p["total_tokens"]), "i/o tokens", "cyan"),
+        metric_cell(fmt_tokens(p.get("billable_tokens", p["total_tokens"])), "billable tokens", "magenta"),
+        metric_cell(fmt_cost(p["total_cost"]), "total cost", "green"),
+        metric_cell(str(p["session_count"]), "sessions", "white"),
+        metric_cell(f"{p['compact_count']}×", "compacted", "yellow"),
     )
-    panels.append(Panel(metrics, title=f"[bold]{p['name']}[/bold]", border_style="bright_black"))
+    panels.append(Panel(metrics, title=p["name"], border_style="bright_black"))
 
     # ── active session context bar ──
     active = next((s for s in p.get("sessions", []) if s.get("active")), None)
@@ -185,12 +195,12 @@ def render_project_detail(p: dict) -> list:
         ctx_txt.append(b)
         ctx_txt.append(f"  {fmt_tokens(ctx_now)} / {fmt_tokens(ctx_max)}")
         pct_color = "green" if pct < 60 else "yellow" if pct < 80 else "red"
-        ctx_txt.append(f"  [{pct_color}]{pct:.0f}%[/{pct_color}]")
+        ctx_txt.append(f"  {pct:.0f}%", style=pct_color)
         if active.get("cache_read"):
-            ctx_txt.append(f"  [dim]cache hit {fmt_tokens(active['cache_read'])}[/dim]")
+            ctx_txt.append(f"  cache hit {fmt_tokens(active['cache_read'])}", style="dim")
         if pct >= 60:
-            ctx_txt.append("  [yellow]⚠ consider /compact[/yellow]")
-        panels.append(Panel(ctx_txt, title="[dim]active session — context window[/dim]",
+            ctx_txt.append("  ⚠ consider /compact", style="yellow")
+        panels.append(Panel(ctx_txt, title="active session — context window",
                             border_style="bright_black"))
 
     # ── tool breakdown ──
@@ -227,7 +237,7 @@ def render_project_detail(p: dict) -> list:
                     fmt_cost(stats["cost"]),
                     str(stats["count"]),
                 )
-        panels.append(Panel(tt, title="[dim]by tool — all sessions[/dim]",
+        panels.append(Panel(tt, title="by tool — all sessions",
                             border_style="bright_black"))
 
     # ── sessions list ──
@@ -243,19 +253,21 @@ def render_project_detail(p: dict) -> list:
         st.add_column("bash",     justify="right", min_width=5)
 
         for s in sessions[:8]:
-            live = "[green]● [/green]" if s.get("active") else "  "
             sid  = Text()
-            sid.append(live)
+            if s.get("active"):
+                sid.append("● ", style="green")
+            else:
+                sid.append("  ")
             sid.append(f"#{s['id']}", style="cyan" if s.get("active") else "white")
             st.add_row(
                 sid,
                 fmt_time(s.get("started_at")),
                 fmt_tokens(s["total_tokens"]),
                 fmt_cost(s["total_cost"]),
-                f"[yellow]{s['compact_count']}×[/yellow]" if s["compact_count"] else "—",
+                Text(f"{s['compact_count']}×", style="yellow") if s["compact_count"] else "—",
                 str(s.get("bash_count", 0)),
             )
-        panels.append(Panel(st, title="[dim]sessions[/dim]", border_style="bright_black"))
+        panels.append(Panel(st, title="sessions", border_style="bright_black"))
 
     # ── recent operations (active session) ──
     if active:
@@ -295,7 +307,7 @@ def render_project_detail(p: dict) -> list:
                     Text(f"-{fmt_tokens(ev['saved'])}", style="yellow"),
                 )
 
-        panels.append(Panel(ot, title="[dim]recent operations — active session[/dim]",
+        panels.append(Panel(ot, title="recent operations — active session",
                             border_style="bright_black"))
 
     return panels
@@ -395,8 +407,8 @@ def run_tui():
 
                 if not state:
                     if dirty:
-                        live.update(Panel("[red]Cannot connect to cc-monitor daemon.\n"
-                                          "Run: python monitor.py[/red]",
+                        live.update(Panel("Cannot connect to cc-monitor daemon.\n"
+                                          "Run: python monitor.py",
                                           title="cc-monitor"), refresh=True)
                         dirty = False
                     time.sleep(UI_TICK)
@@ -413,19 +425,23 @@ def run_tui():
 
                 # header
                 total_all = fmt_cost(state.get("total_cost_all_time", 0))
-                hook_ok  = "[green]● hook[/green]" if state.get("hook_ok") else "[red]✗ hook[/red]"
-                jsonl_ok = "[green]● jsonl[/green]" if state.get("jsonl_ok") else "[red]✗ jsonl[/red]"
                 updated  = fmt_time(state.get("updated_at"))
 
                 header = Text()
                 header.append("cc-monitor", style="bold white")
-                header.append(f"  {hook_ok}  {jsonl_ok}", style="")
-                header.append(f"  [dim]refreshed {updated}[/dim]")
-                header.append(f"  [dim]total (all time):[/dim] [green]{total_all}[/green]")
+                header.append("  ")
+                header.append("● hook" if state.get("hook_ok") else "✗ hook",
+                              style="green" if state.get("hook_ok") else "red")
+                header.append("  ")
+                header.append("● jsonl" if state.get("jsonl_ok") else "✗ jsonl",
+                              style="green" if state.get("jsonl_ok") else "red")
+                header.append(f"  refreshed {updated}", style="dim")
+                header.append("  total (all time): ", style="dim")
+                header.append(total_all, style="green")
 
                 # left panel: project list
                 proj_table = render_project_list(projects, selected)
-                left = Panel(proj_table, title="[dim]projects[/dim]",
+                left = Panel(proj_table, title="projects",
                              border_style="bright_black", width=36)
 
                 # right panel: detail
@@ -433,14 +449,15 @@ def run_tui():
                     right_content = Group(*render_project_detail(projects[selected]))
                     right = Panel(right_content, border_style="bright_black")
                 else:
-                    right = Panel("[dim]No projects found.\nMake sure Claude Code has been used.[/dim]",
+                    right = Panel("No projects found.\nMake sure Claude Code has been used.",
                                   border_style="bright_black")
 
                 full = RichGroup(
                     Panel(header, border_style="bright_black", padding=(0, 1)),
                     Columns([left, right], expand=True),
                     Panel(
-                        Text(f"[dim]↑↓ select project  ·  q quit  ·  refreshes every {REFRESH}s[/dim]"),
+                        Text(f"↑↓ select project  ·  q quit  ·  refreshes every {REFRESH}s",
+                             style="dim"),
                         border_style="bright_black", padding=(0, 1)
                     ),
                 )
@@ -459,7 +476,7 @@ def main():
     try:
         run_tui()
     except KeyboardInterrupt:
-        console.print("\n[dim]Stopped.[/dim]")
+        console.print("\nStopped.", style="dim")
 
 if __name__ == "__main__":
     main()
