@@ -22,26 +22,42 @@
 ## 安装
 
 ```bash
-# 1. 安装依赖
-pip install rich
-
-# 2. 克隆 / 复制 cc-monitor 到本地
+# 1. 克隆 / 复制 cc-monitor 到本地
 git clone ... cc-monitor
 cd cc-monitor
+
+# 2. 安装项目（推荐开发模式）
+python -m pip install -e .
 
 # 3. 一键安装 hook：
 #    - 自动复制脚本到 ~/.claude/cc-monitor-post_tool_use.sh
 #    - 自动合并 ~/.claude/settings.json 的 PostToolUse 配置
-python install.py
+cc-monitor-install
 
 # 4. 启动 monitor 守护进程（后台）
-python monitor.py &
+cc-monitor &
 
 # 5. 启动 TUI（新开终端）
+cc-monitor-tui
+```
+
+如果你不想安装到环境里，也可以直接运行：
+
+```bash
+python install.py
+python monitor.py
 python tui.py
 ```
 
-如果你希望手动配置，可参考 [settings.json.template](/Users/zhouyibo/dev/claude_code_cost/settings.json.template)。
+如果你希望手动配置 hook，可参考 [settings.json.template](/Users/zhouyibo/dev/claude_code_cost/settings.json.template)。
+
+## 命令
+
+安装后会提供这 3 个标准命令：
+
+- `cc-monitor-install`：安装 hook 到 `~/.claude/`
+- `cc-monitor`：启动后台 monitor
+- `cc-monitor-tui`：启动终端 UI
 
 ## UI 说明
 

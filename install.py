@@ -135,5 +135,9 @@ def run_install() -> int:
     return 0
 
 
+def main() -> int:
+    return run_install()
+
+
 if __name__ == "__main__":
-    raise SystemExit(run_install())
+    raise SystemExit(main())
