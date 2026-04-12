@@ -220,9 +220,13 @@ class State:
 
             return {
                 "projects":     projects,
-                "total_cost_today": round(sum(p.total_cost for p in self.projects.values()), 4),
-                "hook_ok":      True,
-                "jsonl_ok":     True,
+                "total_cost_all_time": round(sum(p.total_cost for p in self.projects.values()), 4),
+                "hook_ok":      len(self.hook_events) > 0 and (
+                    time.time() - max(
+                        (e.get("timestamp", 0) for e in self.hook_events), default=0
+                    ) < 300
+                ),
+                "jsonl_ok":     CLAUDE_DIR.exists(),
                 "updated_at":   time.time(),
             }
 
@@ -382,21 +386,29 @@ def scan_projects():
         for jsonl_file in proj_dir.glob("*.jsonl"):
             session_id = jsonl_file.stem
 
+            # Hold the lock for the entire parse so snapshot() never reads
+            # partially-updated session fields.
             with STATE._lock:
                 session = STATE.get_or_create_session(proj_path, display, session_id)
-
-            parse_jsonl_file(jsonl_file, session)
+                parse_jsonl_file(jsonl_file, session)
 
             # Mark active if modified in last 5 minutes
             mtime = jsonl_file.stat().st_mtime
             session.active = (time.time() - mtime) < 300
 
+
+def _run_one_watcher_cycle():
+    """Single scan iteration — separated so tests can invoke it directly."""
+    try:
+        scan_projects()
+    except Exception as e:
+        import sys
+        print(f"cc-monitor watcher error: {e}", file=sys.stderr)
+
+
 def jsonl_watcher():
     while True:
-        try:
-            scan_projects()
-        except Exception as e:
-            pass
+        _run_one_watcher_cycle()
         time.sleep(REFRESH_INTERVAL)
 
 # ── Hook HTTP server ───────────────────────────────────────────────────────

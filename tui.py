@@ -271,7 +271,7 @@ def run_tui():
             lines = []
 
             # header
-            total_today = fmt_cost(state.get("total_cost_today", 0))
+            total_today = fmt_cost(state.get("total_cost_all_time", 0))
             hook_ok  = "[green]● hook[/green]" if state.get("hook_ok") else "[red]✗ hook[/red]"
             jsonl_ok = "[green]● jsonl[/green]" if state.get("jsonl_ok") else "[red]✗ jsonl[/red]"
             updated  = fmt_time(state.get("updated_at"))
@@ -280,7 +280,7 @@ def run_tui():
             header.append("cc-monitor", style="bold white")
             header.append(f"  {hook_ok}  {jsonl_ok}", style="")
             header.append(f"  [dim]refreshed {updated}[/dim]")
-            header.append(f"  [dim]total today:[/dim] [green]{total_today}[/green]")
+            header.append(f"  [dim]total (all time):[/dim] [green]{total_today}[/green]")
 
             from rich.columns import Columns as RichColumns
 
