@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash /path/to/cc-monitor/hooks/post_tool_use.sh"
+          }
+        ]
+      }
+    ]
+  }
+}

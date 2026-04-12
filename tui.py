@@ -1,0 +1,324 @@
+#!/usr/bin/env python3
+"""
+cc-monitor TUI — terminal dashboard for Claude Code token monitoring.
+Fetches state from monitor.py's HTTP API and renders with rich.
+"""
+
+import sys
+import time
+import json
+import urllib.request
+import urllib.error
+from datetime import datetime
+
+try:
+    from rich.console import Console
+    from rich.table import Table
+    from rich.panel import Panel
+    from rich.columns import Columns
+    from rich.text import Text
+    from rich.progress import Progress, BarColumn, TextColumn
+    from rich.layout import Layout
+    from rich.live import Live
+    from rich import box
+    HAS_RICH = True
+except ImportError:
+    HAS_RICH = False
+
+API_URL  = "http://127.0.0.1:7723/state"
+REFRESH  = 2.0
+
+console = Console()
+
+# ── helpers ────────────────────────────────────────────────────────────────
+
+def fmt_tokens(n: int) -> str:
+    if n < 0:
+        return f"[yellow]-{fmt_tokens(-n)}[/yellow]"
+    if n >= 1_000_000:
+        return f"{n/1_000_000:.2f}M"
+    if n >= 1_000:
+        return f"{n/1_000:.1f}k"
+    return str(n)
+
+def fmt_cost(c: float) -> str:
+    return f"${c:.2f}" if c >= 0.01 else f"${c:.4f}"
+
+def fmt_time(ts) -> str:
+    if not ts:
+        return "—"
+    try:
+        dt = datetime.fromtimestamp(float(ts))
+        now = datetime.now()
+        if dt.date() == now.date():
+            return dt.strftime("%H:%M:%S")
+        return dt.strftime("%m/%d %H:%M")
+    except Exception:
+        return "—"
+
+def bar(used: int, total: int, width: int = 20) -> Text:
+    pct  = min(used / max(total, 1), 1.0)
+    fill = int(pct * width)
+    rest = width - fill
+    color = "green" if pct < 0.6 else "yellow" if pct < 0.8 else "red"
+    t = Text()
+    t.append("█" * fill, style=color)
+    t.append("░" * rest, style="bright_black")
+    return t
+
+def fetch_state() -> dict | None:
+    try:
+        with urllib.request.urlopen(API_URL, timeout=2) as resp:
+            return json.loads(resp.read())
+    except Exception:
+        return None
+
+# ── render sections ────────────────────────────────────────────────────────
+
+def render_project_list(projects: list, selected: int) -> Table:
+    t = Table(box=box.SIMPLE, show_header=True, header_style="dim",
+              expand=True, padding=(0, 1))
+    t.add_column("project", style="bold", min_width=14)
+    t.add_column("sessions", justify="right", style="dim", min_width=7)
+    t.add_column("tokens",   justify="right", min_width=7)
+    t.add_column("cost",     justify="right", min_width=6)
+
+    for i, p in enumerate(projects):
+        live_dot = "[green]● [/green]" if p.get("has_active") else "  "
+        name_txt = Text()
+        name_txt.append(live_dot)
+        name_txt.append(p["name"], style="bold white" if i == selected else "white")
+        row_style = "on grey15" if i == selected else ""
+        t.add_row(
+            name_txt,
+            str(p["session_count"]),
+            fmt_tokens(p["total_tokens"]),
+            fmt_cost(p["total_cost"]),
+            style=row_style,
+        )
+    return t
+
+def render_project_detail(p: dict) -> list:
+    panels = []
+
+    # ── metrics row ──
+    metrics = Table(box=None, show_header=False, expand=True, padding=(0, 2))
+    metrics.add_column(justify="center")
+    metrics.add_column(justify="center")
+    metrics.add_column(justify="center")
+    metrics.add_column(justify="center")
+    metrics.add_row(
+        f"[cyan]{fmt_tokens(p['total_tokens'])}[/cyan]\n[dim]total tokens[/dim]",
+        f"[green]{fmt_cost(p['total_cost'])}[/green]\n[dim]total cost[/dim]",
+        f"[white]{p['session_count']}[/white]\n[dim]sessions[/dim]",
+        f"[yellow]{p['compact_count']}×[/yellow]\n[dim]compacted[/dim]",
+    )
+    panels.append(Panel(metrics, title=f"[bold]{p['name']}[/bold]", border_style="bright_black"))
+
+    # ── active session context bar ──
+    active = next((s for s in p.get("sessions", []) if s.get("active")), None)
+    if active:
+        ctx_now = active.get("context_now", 0)
+        ctx_max = active.get("context_max", 200_000)
+        pct     = ctx_now / max(ctx_max, 1) * 100
+        b       = bar(ctx_now, ctx_max, 32)
+        ctx_txt = Text()
+        ctx_txt.append(f"  #{active['id']}  ")
+        ctx_txt.append(b)
+        ctx_txt.append(f"  {fmt_tokens(ctx_now)} / {fmt_tokens(ctx_max)}")
+        pct_color = "green" if pct < 60 else "yellow" if pct < 80 else "red"
+        ctx_txt.append(f"  [{pct_color}]{pct:.0f}%[/{pct_color}]")
+        if active.get("cache_read"):
+            ctx_txt.append(f"  [dim]cache hit {fmt_tokens(active['cache_read'])}[/dim]")
+        if pct >= 60:
+            ctx_txt.append("  [yellow]⚠ consider /compact[/yellow]")
+        panels.append(Panel(ctx_txt, title="[dim]active session — context window[/dim]",
+                            border_style="bright_black"))
+
+    # ── tool breakdown ──
+    tool_totals = p.get("tool_totals", {})
+    if tool_totals:
+        max_tok = max((v["tokens"] for v in tool_totals.values()), default=1)
+        tt = Table(box=box.SIMPLE, show_header=True, header_style="dim",
+                   expand=True, padding=(0, 1))
+        tt.add_column("tool",   min_width=10)
+        tt.add_column("",       min_width=20)
+        tt.add_column("tokens", justify="right", min_width=8)
+        tt.add_column("cost",   justify="right", min_width=7)
+        tt.add_column("calls",  justify="right", style="dim", min_width=5)
+
+        order = sorted(tool_totals.items(),
+                       key=lambda x: abs(x[1]["tokens"]), reverse=True)
+        for tool, stats in order:
+            tok = stats["tokens"]
+            if tool == "compact":
+                b_bar = bar(0, 1, 20)  # placeholder
+                tt.add_row(
+                    Text("compact", style="yellow"),
+                    b_bar,
+                    Text(f"-{fmt_tokens(abs(tok))}", style="yellow"),
+                    Text("saved", style="dim"),
+                    str(stats["count"]),
+                )
+            else:
+                b_bar = bar(abs(tok), max_tok, 20)
+                tt.add_row(
+                    Text(tool, style="cyan"),
+                    b_bar,
+                    fmt_tokens(tok),
+                    fmt_cost(stats["cost"]),
+                    str(stats["count"]),
+                )
+        panels.append(Panel(tt, title="[dim]by tool — all sessions[/dim]",
+                            border_style="bright_black"))
+
+    # ── sessions list ──
+    sessions = p.get("sessions", [])
+    if sessions:
+        st = Table(box=box.SIMPLE, show_header=True, header_style="dim",
+                   expand=True, padding=(0, 1))
+        st.add_column("session",  min_width=10)
+        st.add_column("started",  min_width=12)
+        st.add_column("tokens",   justify="right", min_width=8)
+        st.add_column("cost",     justify="right", min_width=7)
+        st.add_column("compact",  justify="right", min_width=7)
+        st.add_column("bash",     justify="right", min_width=5)
+
+        for s in sessions[:8]:
+            live = "[green]● [/green]" if s.get("active") else "  "
+            sid  = Text()
+            sid.append(live)
+            sid.append(f"#{s['id']}", style="cyan" if s.get("active") else "white")
+            st.add_row(
+                sid,
+                fmt_time(s.get("started_at")),
+                fmt_tokens(s["total_tokens"]),
+                fmt_cost(s["total_cost"]),
+                f"[yellow]{s['compact_count']}×[/yellow]" if s["compact_count"] else "—",
+                str(s.get("bash_count", 0)),
+            )
+        panels.append(Panel(st, title="[dim]sessions[/dim]", border_style="bright_black"))
+
+    # ── recent operations (active session) ──
+    if active:
+        ops = list(reversed(active.get("operations", [])))[:12]
+        compact_events = active.get("compact_events", [])
+
+        ot = Table(box=box.SIMPLE, show_header=True, header_style="dim",
+                   expand=True, padding=(0, 1))
+        ot.add_column("time",   min_width=10)
+        ot.add_column("tool",   min_width=10)
+        ot.add_column("description", min_width=30)
+        ot.add_column("tokens", justify="right", min_width=8)
+
+        # inject compact events inline
+        all_events = []
+        for op in ops:
+            all_events.append(("op", op))
+        for ce in compact_events:
+            all_events.append(("compact", ce))
+        all_events.sort(key=lambda x: -(x[1].get("ts", 0) if isinstance(x[1], dict) else 0))
+
+        for kind, ev in all_events[:14]:
+            if kind == "op":
+                tok = ev["tokens"]
+                color = "green" if tok < 2000 else "yellow" if tok < 6000 else "red"
+                ot.add_row(
+                    fmt_time(ev.get("ts")),
+                    Text(ev["tool"], style="cyan"),
+                    Text(ev.get("description", ""), style="dim", overflow="ellipsis"),
+                    Text(f"+{fmt_tokens(tok)}", style=color),
+                )
+            else:
+                ot.add_row(
+                    fmt_time(ev.get("ts")),
+                    Text("compact", style="yellow bold"),
+                    Text(f"{fmt_tokens(ev['before'])} → {fmt_tokens(ev['after'])}", style="dim"),
+                    Text(f"-{fmt_tokens(ev['saved'])}", style="yellow"),
+                )
+
+        panels.append(Panel(ot, title="[dim]recent operations — active session[/dim]",
+                            border_style="bright_black"))
+
+    return panels
+
+# ── main loop ──────────────────────────────────────────────────────────────
+
+def run_tui():
+    selected = 0
+    state    = None
+
+    with Live(console=console, refresh_per_second=1/REFRESH,
+              screen=True, auto_refresh=True) as live:
+        while True:
+            new_state = fetch_state()
+            if new_state:
+                state = new_state
+
+            layout = Layout()
+
+            if not state:
+                live.update(Panel("[red]Cannot connect to cc-monitor daemon.\n"
+                                  "Run: python src/monitor.py[/red]",
+                                  title="cc-monitor"))
+                time.sleep(REFRESH)
+                continue
+
+            projects = state.get("projects", [])
+            selected = min(selected, max(0, len(projects) - 1))
+
+            # Build display
+            lines = []
+
+            # header
+            total_today = fmt_cost(state.get("total_cost_today", 0))
+            hook_ok  = "[green]● hook[/green]" if state.get("hook_ok") else "[red]✗ hook[/red]"
+            jsonl_ok = "[green]● jsonl[/green]" if state.get("jsonl_ok") else "[red]✗ jsonl[/red]"
+            updated  = fmt_time(state.get("updated_at"))
+
+            header = Text()
+            header.append("cc-monitor", style="bold white")
+            header.append(f"  {hook_ok}  {jsonl_ok}", style="")
+            header.append(f"  [dim]refreshed {updated}[/dim]")
+            header.append(f"  [dim]total today:[/dim] [green]{total_today}[/green]")
+
+            from rich.columns import Columns as RichColumns
+
+            # left panel: project list
+            proj_table = render_project_list(projects, selected)
+            left = Panel(proj_table, title="[dim]projects[/dim]",
+                         border_style="bright_black", width=36)
+
+            # right panel: detail
+            if projects:
+                detail_panels = render_project_detail(projects[selected])
+                from rich.console import Group
+                right_content = Group(*detail_panels)
+                right = Panel(right_content, border_style="bright_black")
+            else:
+                right = Panel("[dim]No projects found.\nMake sure Claude Code has been used.[/dim]",
+                              border_style="bright_black")
+
+            from rich.console import Group as RichGroup
+            full = RichGroup(
+                Panel(header, border_style="bright_black", padding=(0, 1)),
+                Columns([left, right], expand=True),
+                Panel(
+                    Text(f"[dim]↑↓ select project  ·  q quit  ·  refreshes every {REFRESH}s[/dim]"),
+                    border_style="bright_black", padding=(0, 1)
+                ),
+            )
+            live.update(full)
+            time.sleep(REFRESH)
+
+def main():
+    if not HAS_RICH:
+        print("rich not installed. Run: pip install rich")
+        sys.exit(1)
+    try:
+        run_tui()
+    except KeyboardInterrupt:
+        console.print("\n[dim]Stopped.[/dim]")
+
+if __name__ == "__main__":
+    main()
