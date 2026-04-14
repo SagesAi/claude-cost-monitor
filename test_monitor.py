@@ -160,6 +160,32 @@ class TestTokenAccumulation:
         assert s.tool_stats["file_write"].tokens == 1500
         assert s.tool_stats["file_write"].count == 1
 
+    def test_grep_operation_keeps_pattern_and_path(self):
+        entries = [
+            {
+                "timestamp": time.time(),
+                "type": "assistant",
+                "message": {
+                    "role": "assistant",
+                    "content": [
+                        {
+                            "type": "tool_use",
+                            "name": "Grep",
+                            "input": {"pattern": "foo_bar", "path": "/tmp/src"},
+                        }
+                    ],
+                },
+            },
+            make_usage_entry(input_tokens=900, output_tokens=100, msg_id="m2"),
+        ]
+        f = make_jsonl(entries)
+        s = Session("sid", "/proj")
+        parse_jsonl_file(f, s)
+
+        assert "grep" in s.tool_stats
+        assert s.operations[-1].tool == "grep"
+        assert s.operations[-1].description == "foo_bar @ /tmp/src"
+
 
 # ── Fix #3: data race ──────────────────────────────────────────────────────
 

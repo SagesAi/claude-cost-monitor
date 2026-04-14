@@ -35,6 +35,17 @@ UI_TICK  = 0.05
 API_TIMEOUT = 1.0
 
 console = Console()
+APP_BG = "#111418"
+PANEL_BORDER = "#2a2f3a"
+MUTED = "#8b93a7"
+TEXT = "#d7dce5"
+GREEN = "#57d364"
+CYAN = "#5cc8ff"
+MAGENTA = "#d38bff"
+YELLOW = "#f0b84b"
+RED = "#ff6b6b"
+SELECTED_BORDER = "#3b82f6"
+ACTIVE_BORDER = "#2fbf5b"
 
 # ── helpers ────────────────────────────────────────────────────────────────
 
@@ -58,6 +69,20 @@ def fmt_time(ts) -> str:
         now = datetime.now()
         if dt.date() == now.date():
             return dt.strftime("%H:%M:%S")
+        return dt.strftime("%m/%d %H:%M")
+    except Exception:
+        return "—"
+
+def fmt_session_time(ts) -> str:
+    if not ts:
+        return "—"
+    try:
+        dt = datetime.fromtimestamp(float(ts))
+        now = datetime.now()
+        if dt.date() == now.date():
+            return f"today {dt.strftime('%H:%M')}"
+        if (now.date() - dt.date()).days == 1:
+            return f"yesterday {dt.strftime('%H:%M')}"
         return dt.strftime("%m/%d %H:%M")
     except Exception:
         return "—"
@@ -133,155 +158,202 @@ def _extract_keys_from_buffer(buf: str) -> tuple[list[str], str]:
 
 # ── render sections ────────────────────────────────────────────────────────
 
-def render_project_list(projects: list, selected: int) -> Table:
-    t = Table(box=box.SIMPLE, show_header=True, header_style="dim",
-              expand=True, padding=(0, 1))
-    t.add_column("project", style="bold", min_width=14)
-    t.add_column("sessions", justify="right", style="dim", min_width=7)
-    t.add_column("i/o tok",  justify="right", min_width=7)
-    t.add_column("cost",     justify="right", min_width=6)
+def metric_card(value: str, label: str, value_style: str) -> Panel:
+    body = Text()
+    body.append(value + "\n", style=f"bold {value_style}")
+    body.append(label, style=MUTED)
+    return Panel(body, border_style=PANEL_BORDER, padding=(1, 2))
 
+
+def split_sessions_for_display(sessions: list[dict]) -> tuple[dict | None, list[dict]]:
+    if not sessions:
+        return None, []
+    primary = next((s for s in sessions if s.get("active")), sessions[0])
+    collapsed = [s for s in sessions if s is not primary]
+    return primary, collapsed
+
+
+def render_project_list(projects: list, selected: int) -> Group:
+    rows = []
     for i, p in enumerate(projects):
-        name_txt = Text()
-        if p.get("has_active"):
-            name_txt.append("● ", style="green")
-        else:
-            name_txt.append("  ")
-        name_txt.append(p["name"], style="bold white" if i == selected else "white")
-        row_style = "on grey15" if i == selected else ""
-        t.add_row(
-            name_txt,
-            str(p["session_count"]),
-            fmt_tokens(p["total_tokens"]),
-            fmt_cost(p["total_cost"]),
-            style=row_style,
+        grid = Table.grid(expand=True)
+        grid.add_column(ratio=4)
+        grid.add_column(ratio=1, justify="right")
+
+        name_style = CYAN if i == selected else TEXT
+        left = Text()
+        left.append("● " if p.get("has_active") else "  ",
+                    style=GREEN if p.get("has_active") else MUTED)
+        left.append(p["name"] + "\n", style=f"bold {name_style}")
+        left.append(f"{p['session_count']} sessions", style=MUTED)
+
+        right = Text(justify="right")
+        right.append(fmt_cost(p["total_cost"]) + "\n", style=f"bold {GREEN}")
+        right.append(fmt_tokens(p["total_tokens"]), style=MUTED)
+
+        grid.add_row(left, right)
+        is_selected = i == selected
+        rows.append(
+            Panel(
+                grid,
+                border_style=SELECTED_BORDER if is_selected else PANEL_BORDER,
+                padding=(0, 1),
+            )
         )
-    return t
+
+    if not rows:
+        rows.append(Text("No projects", style=MUTED))
+    return Group(*rows)
 
 def render_project_detail(p: dict) -> list:
     panels = []
 
-    def metric_cell(value: str, label: str, value_style: str) -> Text:
-        t = Text()
-        t.append(value + "\n", style=value_style)
-        t.append(label, style="dim")
-        return t
-
-    # ── metrics row ──
-    metrics = Table(box=None, show_header=False, expand=True, padding=(0, 2))
-    metrics.add_column(justify="center")
-    metrics.add_column(justify="center")
-    metrics.add_column(justify="center")
-    metrics.add_column(justify="center")
-    metrics.add_column(justify="center")
-    metrics.add_row(
-        metric_cell(fmt_tokens(p["total_tokens"]), "i/o tokens", "cyan"),
-        metric_cell(fmt_tokens(p.get("billable_tokens", p["total_tokens"])), "billable tokens", "magenta"),
-        metric_cell(fmt_cost(p["total_cost"]), "total cost", "green"),
-        metric_cell(str(p["session_count"]), "sessions", "white"),
-        metric_cell(f"{p['compact_count']}×", "compacted", "yellow"),
+    title = Text()
+    title.append(p["name"], style=f"bold {TEXT}")
+    title.append("  overview", style=MUTED)
+    metrics = Columns(
+        [
+            metric_card(fmt_tokens(p["total_tokens"]), "i/o tokens", CYAN),
+            metric_card(fmt_tokens(p.get("billable_tokens", p["total_tokens"])), "billable tokens", MAGENTA),
+            metric_card(fmt_cost(p["total_cost"]), "total cost", GREEN),
+            metric_card(str(p["session_count"]), "sessions", TEXT),
+            metric_card(f"{p['compact_count']}×", "compacted", YELLOW),
+        ],
+        equal=True,
+        expand=True,
     )
-    panels.append(Panel(metrics, title=p["name"], border_style="bright_black"))
+    panels.append(Group(title, metrics))
 
-    # ── active session context bar ──
     active = next((s for s in p.get("sessions", []) if s.get("active")), None)
     if active:
         ctx_now = active.get("context_now", 0)
         ctx_max = active.get("context_max", 200_000)
-        pct     = ctx_now / max(ctx_max, 1) * 100
-        b       = bar(ctx_now, ctx_max, 32)
-        ctx_txt = Text()
-        ctx_txt.append(f"  #{active['id']}  ")
-        ctx_txt.append(b)
-        ctx_txt.append(f"  {fmt_tokens(ctx_now)} / {fmt_tokens(ctx_max)}")
-        pct_color = "green" if pct < 60 else "yellow" if pct < 80 else "red"
-        ctx_txt.append(f"  {pct:.0f}%", style=pct_color)
-        if active.get("cache_read"):
-            ctx_txt.append(f"  cache hit {fmt_tokens(active['cache_read'])}", style="dim")
-        if pct >= 60:
-            ctx_txt.append("  ⚠ consider /compact", style="yellow")
-        panels.append(Panel(ctx_txt, title="active session — context window",
-                            border_style="bright_black"))
+        pct = ctx_now / max(ctx_max, 1) * 100
+        pct_color = GREEN if pct < 60 else YELLOW if pct < 80 else RED
 
-    # ── tool breakdown ──
+        header = Text()
+        header.append(f"current session  #{active['id']}", style=f"bold {TEXT}")
+        header.append("  context window", style=MUTED)
+
+        ctx = Table.grid(expand=True)
+        ctx.add_column(width=2)
+        ctx.add_column(width=26)
+        ctx.add_column(ratio=1, justify="right")
+        right = Text(justify="right")
+        right.append(f"{fmt_tokens(ctx_now)} / {fmt_tokens(ctx_max)}  ", style=TEXT)
+        right.append(f"{pct:.0f}%", style=f"bold {pct_color}")
+        ctx.add_row(Text("0", style=MUTED), bar(ctx_now, ctx_max, 26), right)
+
+        foot = Text()
+        if active.get("cache_read"):
+            foot.append(f"cache hit {fmt_tokens(active['cache_read'])}", style=f"bold {GREEN}")
+        if active.get("cache_write"):
+            foot.append("  ")
+            foot.append(f"cache write {fmt_tokens(active['cache_write'])}", style=f"bold {CYAN}")
+        foot.append("  ")
+        foot.append(f"session cost {fmt_cost(active['total_cost'])}", style=TEXT)
+        if pct >= 60:
+            foot.append("  ")
+            foot.append(">60% consider /compact", style=f"bold {YELLOW}")
+
+        panels.append(
+            Panel(Group(header, ctx, foot), border_style=PANEL_BORDER)
+        )
+
     tool_totals = p.get("tool_totals", {})
     if tool_totals:
         max_tok = max((v["tokens"] for v in tool_totals.values()), default=1)
-        tt = Table(box=box.SIMPLE, show_header=True, header_style="dim",
-                   expand=True, padding=(0, 1))
-        tt.add_column("tool",   min_width=10)
-        tt.add_column("",       min_width=20)
-        tt.add_column("tokens", justify="right", min_width=8)
-        tt.add_column("cost",   justify="right", min_width=7)
-        tt.add_column("calls",  justify="right", style="dim", min_width=5)
+        tt = Table.grid(expand=True)
+        tt.add_column(ratio=2)
+        tt.add_column(ratio=3)
+        tt.add_column(ratio=2, justify="right")
 
-        order = sorted(tool_totals.items(),
-                       key=lambda x: abs(x[1]["tokens"]), reverse=True)
+        order = sorted(tool_totals.items(), key=lambda x: abs(x[1]["tokens"]), reverse=True)
         for tool, stats in order:
             tok = stats["tokens"]
             if tool == "compact":
-                b_bar = bar(0, 1, 20)  # placeholder
-                tt.add_row(
-                    Text("compact", style="yellow"),
-                    b_bar,
-                    Text(f"-{fmt_tokens(abs(tok))}", style="yellow"),
-                    Text("saved", style="dim"),
-                    str(stats["count"]),
-                )
+                label = Text("compact", style=f"bold {YELLOW}")
+                meter = Text("─" * 24, style=YELLOW)
+                meta = Text(justify="right")
+                meta.append(f"-{fmt_tokens(abs(tok))}  ", style=f"bold {YELLOW}")
+                meta.append("saved", style=MUTED)
             else:
-                b_bar = bar(abs(tok), max_tok, 20)
-                tt.add_row(
-                    Text(tool, style="cyan"),
-                    b_bar,
-                    fmt_tokens(tok),
-                    fmt_cost(stats["cost"]),
-                    str(stats["count"]),
-                )
-        panels.append(Panel(tt, title="by tool — all sessions",
-                            border_style="bright_black"))
+                label_style = {
+                    "bash": CYAN,
+                    "file_read": "#7cc7ff",
+                    "file_write": GREEN,
+                    "web_search": MAGENTA,
+                }.get(tool, TEXT)
+                label = Text(tool, style=f"bold {label_style}")
+                meter = bar(abs(tok), max_tok, 24)
+                meta = Text(justify="right")
+                meta.append(fmt_tokens(tok), style=f"bold {TEXT}")
+                meta.append(f"  {fmt_cost(stats['cost'])}", style=MUTED)
+                meta.append(f"  {stats['count']} calls", style=MUTED)
+            tt.add_row(label, meter, meta)
 
-    # ── sessions list ──
+        panels.append(Panel(tt, title=Text("tool breakdown", style=MUTED),
+                            border_style=PANEL_BORDER))
+
     sessions = p.get("sessions", [])
     if sessions:
-        st = Table(box=box.SIMPLE, show_header=True, header_style="dim",
-                   expand=True, padding=(0, 1))
-        st.add_column("session",  min_width=10)
-        st.add_column("started",  min_width=12)
-        st.add_column("tokens",   justify="right", min_width=8)
-        st.add_column("cost",     justify="right", min_width=7)
-        st.add_column("compact",  justify="right", min_width=7)
-        st.add_column("bash",     justify="right", min_width=5)
+        primary, collapsed = split_sessions_for_display(sessions)
+        cards = []
+        if primary:
+            head = Table.grid(expand=True)
+            head.add_column(ratio=3)
+            head.add_column(ratio=1, justify="right")
 
-        for s in sessions[:8]:
-            sid  = Text()
-            if s.get("active"):
-                sid.append("● ", style="green")
+            left = Text()
+            left.append("● " if primary.get("active") else "  ",
+                        style=GREEN if primary.get("active") else MUTED)
+            left.append(f"#{primary['id']}", style=f"bold {CYAN if primary.get('active') else TEXT}")
+            if primary.get("active"):
+                left.append("  active", style=f"bold {GREEN}")
             else:
-                sid.append("  ")
-            sid.append(f"#{s['id']}", style="cyan" if s.get("active") else "white")
-            st.add_row(
-                sid,
-                fmt_time(s.get("started_at")),
-                fmt_tokens(s["total_tokens"]),
-                fmt_cost(s["total_cost"]),
-                Text(f"{s['compact_count']}×", style="yellow") if s["compact_count"] else "—",
-                str(s.get("bash_count", 0)),
-            )
-        panels.append(Panel(st, title="sessions", border_style="bright_black"))
+                left.append("  latest", style=MUTED)
 
-    # ── recent operations (active session) ──
+            right = Text(fmt_session_time(primary.get("started_at")), style=MUTED, justify="right")
+            head.add_row(left, right)
+
+            meta = Text()
+            meta.append(f"{fmt_tokens(primary['total_tokens'])} tokens", style=TEXT)
+            meta.append(f"  {fmt_cost(primary['total_cost'])}", style=MUTED)
+            if primary["compact_count"]:
+                meta.append(f"  {primary['compact_count']}x compact", style=f"bold {YELLOW}")
+            meta.append(f"  bash {primary.get('bash_count', 0)}", style=MUTED)
+
+            cards.append(
+                Panel(
+                    Group(head, meta),
+                    border_style=ACTIVE_BORDER if primary.get("active") else SELECTED_BORDER,
+                    padding=(0, 1),
+                )
+            )
+
+        if collapsed:
+            collapsed_tokens = sum(s.get("total_tokens", 0) for s in collapsed)
+            collapsed_cost = sum(s.get("total_cost", 0) for s in collapsed)
+            collapsed_text = Text()
+            collapsed_text.append(f"{len(collapsed)} older sessions collapsed", style=f"bold {MUTED}")
+            collapsed_text.append(f"  {fmt_tokens(collapsed_tokens)} tokens", style=MUTED)
+            collapsed_text.append(f"  {fmt_cost(collapsed_cost)}", style=MUTED)
+            cards.append(Panel(collapsed_text, border_style=PANEL_BORDER, padding=(0, 1)))
+
+        panels.append(Panel(Group(*cards), title=Text("sessions", style=MUTED),
+                            border_style=PANEL_BORDER))
+
     if active:
         ops = list(reversed(active.get("operations", [])))[:12]
         compact_events = active.get("compact_events", [])
 
-        ot = Table(box=box.SIMPLE, show_header=True, header_style="dim",
+        ot = Table(box=box.SIMPLE, show_header=True, header_style=MUTED,
                    expand=True, padding=(0, 1))
-        ot.add_column("time",   min_width=10)
-        ot.add_column("tool",   min_width=10)
+        ot.add_column("time", min_width=10)
+        ot.add_column("tool", min_width=10)
         ot.add_column("description", min_width=30)
         ot.add_column("tokens", justify="right", min_width=8)
 
-        # inject compact events inline
         all_events = []
         for op in ops:
             all_events.append(("op", op))
@@ -292,23 +364,23 @@ def render_project_detail(p: dict) -> list:
         for kind, ev in all_events[:14]:
             if kind == "op":
                 tok = ev["tokens"]
-                color = "green" if tok < 2000 else "yellow" if tok < 6000 else "red"
+                color = GREEN if tok < 2000 else YELLOW if tok < 6000 else RED
                 ot.add_row(
                     fmt_time(ev.get("ts")),
-                    Text(ev["tool"], style="cyan"),
-                    Text(ev.get("description", ""), style="dim", overflow="ellipsis"),
+                    Text(ev["tool"], style=CYAN),
+                    Text(ev.get("description", ""), style=MUTED, overflow="ellipsis"),
                     Text(f"+{fmt_tokens(tok)}", style=color),
                 )
             else:
                 ot.add_row(
                     fmt_time(ev.get("ts")),
-                    Text("compact", style="yellow bold"),
-                    Text(f"{fmt_tokens(ev['before'])} → {fmt_tokens(ev['after'])}", style="dim"),
-                    Text(f"-{fmt_tokens(ev['saved'])}", style="yellow"),
+                    Text("compact", style=f"bold {YELLOW}"),
+                    Text(f"{fmt_tokens(ev['before'])} -> {fmt_tokens(ev['after'])}", style=MUTED),
+                    Text(f"-{fmt_tokens(ev['saved'])}", style=YELLOW),
                 )
 
-        panels.append(Panel(ot, title="recent operations — active session",
-                            border_style="bright_black"))
+        panels.append(Panel(ot, title=Text("recent operations", style=MUTED),
+                            border_style=PANEL_BORDER))
 
     return panels
 
@@ -428,37 +500,42 @@ def run_tui():
                 updated  = fmt_time(state.get("updated_at"))
 
                 header = Text()
-                header.append("cc-monitor", style="bold white")
+                header.append("cc-monitor", style=f"bold {TEXT}")
                 header.append("  ")
                 header.append("● hook" if state.get("hook_ok") else "✗ hook",
-                              style="green" if state.get("hook_ok") else "red")
+                              style=GREEN if state.get("hook_ok") else RED)
                 header.append("  ")
                 header.append("● jsonl" if state.get("jsonl_ok") else "✗ jsonl",
-                              style="green" if state.get("jsonl_ok") else "red")
-                header.append(f"  refreshed {updated}", style="dim")
-                header.append("  total (all time): ", style="dim")
-                header.append(total_all, style="green")
+                              style=GREEN if state.get("jsonl_ok") else RED)
+                header.append(f"  refreshed {updated}", style=MUTED)
+                header.append("  total (all time): ", style=MUTED)
+                header.append(total_all, style=f"bold {GREEN}")
 
                 # left panel: project list
                 proj_table = render_project_list(projects, selected)
-                left = Panel(proj_table, title="projects",
-                             border_style="bright_black", width=36)
+                left = Panel(proj_table, title=Text("PROJECTS", style=MUTED),
+                             border_style=PANEL_BORDER, width=34)
 
                 # right panel: detail
                 if projects:
                     right_content = Group(*render_project_detail(projects[selected]))
-                    right = Panel(right_content, border_style="bright_black")
+                    right = right_content
                 else:
                     right = Panel("No projects found.\nMake sure Claude Code has been used.",
-                                  border_style="bright_black")
+                                  border_style=PANEL_BORDER)
+
+                body = Table.grid(expand=True)
+                body.add_column(width=34)
+                body.add_column(ratio=1)
+                body.add_row(left, right)
 
                 full = RichGroup(
-                    Panel(header, border_style="bright_black", padding=(0, 1)),
-                    Columns([left, right], expand=True),
+                    Panel(header, border_style=PANEL_BORDER, padding=(0, 1)),
+                    body,
                     Panel(
                         Text(f"↑↓ select project  ·  q quit  ·  refreshes every {REFRESH}s",
-                             style="dim"),
-                        border_style="bright_black", padding=(0, 1)
+                             style=MUTED),
+                        border_style=PANEL_BORDER, padding=(0, 1)
                     ),
                 )
                 live.update(full, refresh=True)

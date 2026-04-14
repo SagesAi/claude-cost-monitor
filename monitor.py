@@ -81,6 +81,55 @@ def append_hook_server_log(message: str):
     except OSError:
         pass
 
+
+def _trim_desc(text, limit=80):
+    return str(text or "")[:limit]
+
+
+def tool_key_for_name(tool_name: str) -> str:
+    if tool_name == "Bash":
+        return "bash"
+    if tool_name == "Read":
+        return "file_read"
+    if tool_name in ("Write", "Edit", "MultiEdit"):
+        return "file_write"
+    if tool_name == "WebSearch":
+        return "web_search"
+    if tool_name == "Grep":
+        return "grep"
+    if tool_name == "Glob":
+        return "glob"
+    if tool_name == "LS":
+        return "ls"
+    return (tool_name or "unknown").lower()
+
+
+def describe_tool_use(tool_name: str, inp: dict) -> str:
+    if not isinstance(inp, dict):
+        inp = {}
+
+    if tool_name == "Bash":
+        return _trim_desc(inp.get("command", ""))
+    if tool_name in ("Read", "Write", "Edit", "MultiEdit"):
+        return _trim_desc(inp.get("file_path", inp.get("path", "")))
+    if tool_name == "WebSearch":
+        return _trim_desc(inp.get("query", ""))
+    if tool_name == "Grep":
+        pattern = str(inp.get("pattern", "")).strip()
+        path = str(inp.get("path", inp.get("file_path", ""))).strip()
+        if pattern and path:
+            return _trim_desc(f"{pattern} @ {path}")
+        return _trim_desc(pattern or path)
+    if tool_name == "Glob":
+        pattern = str(inp.get("pattern", inp.get("glob", ""))).strip()
+        path = str(inp.get("path", "")).strip()
+        if pattern and path:
+            return _trim_desc(f"{pattern} @ {path}")
+        return _trim_desc(pattern or path)
+    if tool_name == "LS":
+        return _trim_desc(inp.get("path", ""))
+    return ""
+
 # ── Data model ─────────────────────────────────────────────────────────────
 
 class ToolStats:
@@ -370,14 +419,9 @@ def parse_jsonl_file(filepath: Path, session: Session):
                     session._last_tool_use = block
                     tool_name = block.get("name", "unknown")
                     inp = block.get("input", {})
-                    desc = ""
+                    desc = describe_tool_use(tool_name, inp)
                     if tool_name == "Bash":
-                        desc = str(inp.get("command", ""))[:80]
                         session.bash_count += 1
-                    elif tool_name in ("Read", "Write", "Edit", "MultiEdit"):
-                        desc = str(inp.get("file_path", inp.get("path", "")))[:80]
-                    elif tool_name == "WebSearch":
-                        desc = str(inp.get("query", ""))[:80]
 
         # Usage / token counting
         message_obj = entry.get("message", {})
@@ -438,22 +482,8 @@ def parse_jsonl_file(filepath: Path, session: Session):
             if delta_tokens > 0 and last_tool_use:
                 tool_name = last_tool_use.get("name", "unknown")
                 inp_data  = last_tool_use.get("input", {})
-
-                if tool_name == "Bash":
-                    tkey = "bash"
-                    desc = str(inp_data.get("command", ""))[:80]
-                elif tool_name in ("Read",):
-                    tkey = "file_read"
-                    desc = str(inp_data.get("file_path", ""))[:80]
-                elif tool_name in ("Write", "Edit", "MultiEdit"):
-                    tkey = "file_write"
-                    desc = str(inp_data.get("file_path", inp_data.get("path", "")))[:80]
-                elif tool_name == "WebSearch":
-                    tkey = "web_search"
-                    desc = str(inp_data.get("query", ""))[:80]
-                else:
-                    tkey = tool_name.lower()
-                    desc = ""
+                tkey = tool_key_for_name(tool_name)
+                desc = describe_tool_use(tool_name, inp_data)
 
                 session.tool_stats[tkey].tokens += delta_tokens
                 session.tool_stats[tkey].cost   += delta_cost
