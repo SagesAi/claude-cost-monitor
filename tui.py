@@ -34,7 +34,7 @@ REFRESH  = 2.0
 UI_TICK  = 0.05
 API_TIMEOUT = 1.0
 
-console = Console()
+console = Console() if HAS_RICH else None
 APP_BG = "#111418"
 PANEL_BORDER = "#2a2f3a"
 MUTED = "#8b93a7"
@@ -224,40 +224,49 @@ def render_project_detail(p: dict) -> list:
     )
     panels.append(Group(title, metrics))
 
-    active = next((s for s in p.get("sessions", []) if s.get("active")), None)
-    if active:
-        ctx_now = active.get("context_now", 0)
-        ctx_max = active.get("context_max", 200_000)
-        pct = ctx_now / max(ctx_max, 1) * 100
-        pct_color = GREEN if pct < 60 else YELLOW if pct < 80 else RED
-
+    sessions = p.get("sessions", [])
+    primary, collapsed = split_sessions_for_display(sessions)
+    if primary:
         header = Text()
-        header.append(f"current session  #{active['id']}", style=f"bold {TEXT}")
-        header.append("  context window", style=MUTED)
+        header.append(
+            f"{'current' if primary.get('active') else 'latest'} session  #{primary['id']}",
+            style=f"bold {TEXT}",
+        )
+        header.append("  latest request", style=MUTED)
 
-        ctx = Table.grid(expand=True)
-        ctx.add_column(width=2)
-        ctx.add_column(width=26)
-        ctx.add_column(ratio=1, justify="right")
-        right = Text(justify="right")
-        right.append(f"{fmt_tokens(ctx_now)} / {fmt_tokens(ctx_max)}  ", style=TEXT)
-        right.append(f"{pct:.0f}%", style=f"bold {pct_color}")
-        ctx.add_row(Text("0", style=MUTED), bar(ctx_now, ctx_max, 26), right)
+        request_cards = [
+            metric_card(
+                fmt_tokens(primary.get("latest_input_tokens", primary.get("context_now", 0))),
+                "input tokens",
+                CYAN,
+            ),
+            metric_card(fmt_cost(primary["total_cost"]), "session cost", GREEN),
+        ]
+        if primary.get("cache_read"):
+            request_cards.insert(
+                1,
+                metric_card(fmt_tokens(primary["cache_read"]), "cache hit", GREEN),
+            )
+        if primary.get("cache_write"):
+            request_cards.insert(
+                min(len(request_cards), 2),
+                metric_card(fmt_tokens(primary["cache_write"]), "cache write", MAGENTA),
+            )
 
-        foot = Text()
-        if active.get("cache_read"):
-            foot.append(f"cache hit {fmt_tokens(active['cache_read'])}", style=f"bold {GREEN}")
-        if active.get("cache_write"):
-            foot.append("  ")
-            foot.append(f"cache write {fmt_tokens(active['cache_write'])}", style=f"bold {CYAN}")
-        foot.append("  ")
-        foot.append(f"session cost {fmt_cost(active['total_cost'])}", style=TEXT)
-        if pct >= 60:
-            foot.append("  ")
-            foot.append(">60% consider /compact", style=f"bold {YELLOW}")
+        note = Text(
+            "Based on latest JSONL usage; exact context-window occupancy is not exposed.",
+            style=MUTED,
+        )
 
         panels.append(
-            Panel(Group(header, ctx, foot), border_style=PANEL_BORDER)
+            Panel(
+                Group(
+                    header,
+                    Columns(request_cards, equal=True, expand=True),
+                    note,
+                ),
+                border_style=PANEL_BORDER,
+            )
         )
 
     tool_totals = p.get("tool_totals", {})
@@ -295,9 +304,7 @@ def render_project_detail(p: dict) -> list:
         panels.append(Panel(tt, title=Text("tool breakdown", style=MUTED),
                             border_style=PANEL_BORDER))
 
-    sessions = p.get("sessions", [])
     if sessions:
-        primary, collapsed = split_sessions_for_display(sessions)
         cards = []
         if primary:
             head = Table.grid(expand=True)
@@ -343,9 +350,9 @@ def render_project_detail(p: dict) -> list:
         panels.append(Panel(Group(*cards), title=Text("sessions", style=MUTED),
                             border_style=PANEL_BORDER))
 
-    if active:
-        ops = list(reversed(active.get("operations", [])))[:12]
-        compact_events = active.get("compact_events", [])
+    if primary:
+        ops = list(reversed(primary.get("operations", [])))[:12]
+        compact_events = primary.get("compact_events", [])
 
         ot = Table(box=box.SIMPLE, show_header=True, header_style=MUTED,
                    expand=True, padding=(0, 1))

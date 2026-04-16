@@ -171,7 +171,9 @@ class Session:
         self.total_cost    = 0.0
         self.model         = ""
 
-        self.context_now   = 0  # current context window usage
+        # Latest request input_tokens from JSONL. This is not an exact
+        # context-window measurement, but it is still useful session telemetry.
+        self.context_now   = 0
         self.context_max   = 200_000
 
         self.tool_stats: dict[str, ToolStats] = defaultdict(ToolStats)
@@ -289,6 +291,7 @@ class State:
                         "compact_count": s.compact_count,
                         "bash_count":    s.bash_count,
                         "context_now":   s.context_now,
+                        "latest_input_tokens": s.context_now,
                         "context_max":   s.context_max,
                         "cache_read":    s.cache_read,
                         "cache_write":   s.cache_write,
@@ -343,13 +346,13 @@ SCAN_NOW = threading.Event()
 # ── JSONL parser ───────────────────────────────────────────────────────────
 
 def derive_project_name(proj_path_str: str) -> str:
-    """Turn a Claude-encoded path like -home-user-code-myapp into 'myapp'.
+    """Turn a Claude-encoded path into a readable project label.
 
     Claude Code encodes an absolute project path by replacing every '/' with '-'
-    and prepending a leading '-'. To recover the project name we strip the
-    leading '-', then drop the known prefix segments (empty, 'home', username)
-    and return whatever remains, re-joining with '-' to preserve hyphens that
-    were originally part of the project directory name.
+    and prepending a leading '-'. We strip the user-home prefix when present,
+    including both Linux-style ``-home-<user>-...`` and macOS-style
+    ``-Users-<user>-...`` forms, then re-join the remaining segments so
+    original hyphens in project names are preserved.
     """
     last = proj_path_str.rstrip("/").split("/")[-1]
     if not last.startswith("-"):
@@ -362,9 +365,10 @@ def derive_project_name(proj_path_str: str) -> str:
     # Find the index past the home/<username> prefix by skipping the first
     # segment if it's 'home' and the second segment (username), then return
     # the rest joined with '-'.
-    if len(parts) >= 3 and parts[0] == "home":
-        meaningful = parts[2:]  # drop 'home' and '<username>'
-    elif len(parts) >= 2 and parts[0] in ("", "home"):
+    root = parts[0].lower() if parts else ""
+    if len(parts) >= 3 and root in ("home", "users"):
+        meaningful = parts[2:]  # drop 'home'/'Users' and '<username>'
+    elif len(parts) >= 2 and root in ("", "home", "users"):
         meaningful = parts[1:]
     else:
         meaningful = parts

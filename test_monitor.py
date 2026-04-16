@@ -391,6 +391,17 @@ class TestFieldRename:
         assert p["total_tokens"] == 120
         assert p["billable_tokens"] == 460
 
+    def test_snapshot_exposes_latest_input_tokens(self):
+        state = State()
+        proj = state.get_or_create_project("proj", "proj")
+        s = Session("sid", "/proj")
+        s.context_now = 1234
+        proj.sessions[s.session_id] = s
+
+        snap = state.snapshot()
+        p = snap["projects"][0]
+        assert p["sessions"][0]["latest_input_tokens"] == 1234
+
 
 # ── Fix: derive_project_name ───────────────────────────────────────────────
 
@@ -410,6 +421,11 @@ class TestDeriveProjectName:
         # -home-user-dev-work-project-foo → 'dev-work-project-foo'
         result = derive_project_name("-home-user-dev-work-project-foo")
         assert result == "dev-work-project-foo"
+
+    def test_macos_users_prefix(self):
+        # -Users-zhouyibo-dev-claude_code_cost → 'dev-claude_code_cost'
+        result = derive_project_name("-Users-zhouyibo-dev-claude_code_cost")
+        assert result == "dev-claude_code_cost"
 
     def test_no_leading_dash(self):
         # Not a Claude-encoded path — return as-is
