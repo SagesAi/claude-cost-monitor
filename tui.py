@@ -487,7 +487,7 @@ def run_tui():
                 if not state:
                     if dirty:
                         live.update(Panel("Cannot connect to cc-monitor daemon.\n"
-                                          "Run: python monitor.py",
+                                          "Run: cc-monitor",
                                           title="cc-monitor"), refresh=True)
                         dirty = False
                     time.sleep(UI_TICK)
