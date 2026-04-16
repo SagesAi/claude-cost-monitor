@@ -1,20 +1,22 @@
 # cc-monitor
 
-实时监控 Claude Code 的 token 消耗与费用估算，以**项目维度**聚合数据。
+Real-time token usage and cost monitoring for Claude Code, aggregated by **project**.
 
-## 特性
+[中文](README.zh.md)
 
-- **项目级聚合** — 同时监控多个项目的 token 消耗与费用
-- **实时 TUI** — 基于 `rich` 的终端界面，每 2 秒自动刷新
-- **双数据源** — JSONL 日志（精确）+ PostToolUse Hook（实时时序）
-- **费用估算** — 按模型定价自动估算，支持 Sonnet / Opus / Haiku
-- **Compact 检测** — 自动识别上下文压缩事件，显示节省的 token
-- **零侵入** — 通过 Claude Code 官方 Hook 机制采集，无需修改 Claude Code 本身
+## Features
 
-## 架构
+- **Project-level aggregation** — monitor token usage and costs across multiple projects at once
+- **Live TUI** — terminal dashboard powered by `rich`, refreshes every 2 seconds
+- **Dual data sources** — JSONL logs (accurate) + PostToolUse hooks (real-time sequence)
+- **Cost estimation** — automatic pricing-based estimates for Sonnet / Opus / Haiku
+- **Compact detection** — identifies context compaction events and shows tokens saved
+- **Non-intrusive** — uses Claude Code's official hook mechanism, no modifications to Claude Code itself
+
+## Architecture
 
 ```
-~/.claude/projects/          JSONL 日志（精确 token 数）
+~/.claude/projects/          JSONL logs (exact token counts)
         │
         ▼
   monitor.py ──────────────── HTTP :7723/state
@@ -24,40 +26,40 @@
   (PostToolUse)  (terminal UI)
 ```
 
-- **monitor.py** — 后台守护进程，tail JSONL + 接收 hook 事件，聚合数据
-- **tui.py** — 终端 UI，每 2s 从 monitor 拉取状态渲染
-- **post_tool_use.sh** — Claude Code 的 PostToolUse hook 脚本（安装时会复制到 `~/.claude/`）
+- **monitor.py** — background daemon that tails JSONL + receives hook events and aggregates data
+- **tui.py** — terminal UI that fetches state from the monitor every 2s and renders it
+- **post_tool_use.sh** — Claude Code PostToolUse hook script (copied to `~/.claude/` during install)
 
-## 安装
+## Installation
 
-### 依赖
+### Requirements
 
 - Python >= 3.10
-- [rich](https://github.com/Textualize/rich) >= 13.0（TUI 渲染）
+- [rich](https://github.com/Textualize/rich) >= 13.0 (for TUI rendering)
 
-### 快速开始
+### Quick start
 
 ```bash
-# 1. 克隆项目
+# 1. Clone the repository
 git clone ... cc-monitor
 cd cc-monitor
 
-# 2. 安装项目（推荐开发模式）
+# 2. Install in development mode
 python -m pip install -e .
 
-# 3. 一键安装 hook
-#    - 自动复制脚本到 ~/.claude/cc-monitor-post_tool_use.sh
-#    - 自动合并 ~/.claude/settings.json 的 PostToolUse 配置
+# 3. Install the hook
+#    - copies the script to ~/.claude/cc-monitor-post_tool_use.sh
+#    - merges PostToolUse config into ~/.claude/settings.json
 cc-monitor-install
 
-# 4. 启动 monitor 守护进程（后台）
+# 4. Start the monitor daemon (background)
 cc-monitor &
 
-# 5. 启动 TUI（新开终端）
+# 5. Start the TUI (in a new terminal)
 cc-monitor-tui
 ```
 
-如果你不想安装到环境里，也可以直接运行：
+If you prefer not to install into your environment, you can also run directly:
 
 ```bash
 python install.py
@@ -65,35 +67,35 @@ python monitor.py
 python tui.py
 ```
 
-如果你希望手动配置 hook，可参考 [settings.json.template](/settings.json.template)。
+If you want to configure the hook manually, see [settings.json.template](/settings.json.template).
 
-### 卸载
+### Uninstall
 
 ```bash
-# 1. 卸载包
+# 1. Uninstall the package
 python -m pip uninstall cc-monitor
 
-# 2. 删除 hook 脚本和 settings.json 中的 PostToolUse 配置
+# 2. Remove the hook script and the PostToolUse entry from settings.json
 rm ~/.claude/cc-monitor-post_tool_use.sh
 ```
 
-然后手动编辑 `~/.claude/settings.json`，删除 `hooks.PostToolUse` 中指向 `cc-monitor-post_tool_use.sh` 的条目。
+Then manually edit `~/.claude/settings.json` and remove the `hooks.PostToolUse` entry pointing to `cc-monitor-post_tool_use.sh`.
 
-## 命令
+## Commands
 
-安装后会提供这 3 个标准命令：
+After installation, three commands are available:
 
-- `cc-monitor-install`：安装 hook 到 `~/.claude/`
-- `cc-monitor`：启动后台 monitor
-- `cc-monitor-tui`：启动终端 UI
+- `cc-monitor-install` — install the hook into `~/.claude/`
+- `cc-monitor` — start the background monitor
+- `cc-monitor-tui` — start the terminal UI
 
-安装器还支持：
+The installer also supports:
 
 - `cc-monitor-install --help`
 - `cc-monitor-install --dry-run`
 - `cc-monitor-install --claude-dir /path/to/.claude`
 
-## UI 说明
+## UI Overview
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
@@ -120,51 +122,51 @@ rm ~/.claude/cc-monitor-post_tool_use.sh
 └─────────────────────────────────────────────────────────────────┘
 ```
 
-## 开发
+## Development
 
 ```bash
-# 安装开发依赖
+# Install development dependencies
 python -m pip install -e ".[dev]"
 
-# 运行测试
+# Run tests
 pytest
 
-# 运行特定模块测试
+# Run specific test modules
 pytest test_monitor.py
 pytest test_tui.py
 pytest test_install.py
 ```
 
-## 数据来源
+## Data Sources
 
-| 数据 | 来源 | 精度 |
-|------|------|------|
-| token 数 | JSONL tail | 精确（官方计数） |
-| 操作归因 | JSONL tool_use blocks | 高 |
-| 操作时序 | Hook PostToolUse | 实时 |
-| compact 检测 | JSONL system message | 高 |
-| 费用 | 按模型 pricing 估算 | ~99% |
+| Metric | Source | Accuracy |
+|--------|--------|----------|
+| Token counts | JSONL tail | Exact (official count) |
+| Operation attribution | JSONL tool_use blocks | High |
+| Operation timing | Hook PostToolUse | Real-time |
+| Compact detection | JSONL system message | High |
+| Cost | Pricing-based estimate | ~99% |
 
-## 故障排查
+## Troubleshooting
 
-### TUI 显示 "monitor not responding"
+### TUI shows "Cannot connect to cc-monitor daemon"
 
-- 确认 monitor 已启动：`cc-monitor &` 或 `python monitor.py`
-- 检查 7723 端口是否被占用：`lsof -i :7723`
-- 查看 monitor 日志是否有异常
+- Make sure the monitor is running: `cc-monitor &` or `python monitor.py`
+- Check if port 7723 is in use: `lsof -i :7723`
+- Check the monitor logs for errors
 
-### Hook 已安装但操作列表不实时更新
+### Hook is installed but the operation list isn't updating in real time
 
-- 某些 Claude Code 版本存在 Hook 漏触发的情况，token 和费用仍会通过 JSONL 准确统计，只是时序列表会稍有延迟
-- 检查 `~/.claude/settings.json` 中 `hooks.PostToolUse` 是否正确指向 `cc-monitor-post_tool_use.sh`
-- 确认脚本有执行权限：`chmod +x ~/.claude/cc-monitor-post_tool_use.sh`
+- Some Claude Code versions may miss hook triggers. Token counts and costs remain accurate via JSONL; only the live operation timeline may be slightly delayed.
+- Verify that `~/.claude/settings.json` has `hooks.PostToolUse` pointing to `cc-monitor-post_tool_use.sh`.
+- Ensure the script is executable: `chmod +x ~/.claude/cc-monitor-post_tool_use.sh`
 
-### 项目名显示异常
+### Project names look wrong
 
-cc-monitor 会自动解析 Claude Code 编码的路径前缀。如果你发现项目名被截断或保留了过多路径段，可以检查 `~/.claude/projects/` 下的目录名格式。
+`cc-monitor` automatically parses Claude Code's encoded path prefixes. If a project name appears truncated or contains too many path segments, check the directory names under `~/.claude/projects/`.
 
-## 已知限制
+## Known Limitations
 
-- Hook 在某些 Claude Code 版本可能漏触发，但 JSONL 数据仍然准确
-- Context window 用量用 `input_tokens` 近似，非精确值
-- Compact 检测依赖 JSONL message 内容，极少数情况可能漏检
+- Hooks may occasionally misfire on some Claude Code versions, but JSONL data remains accurate
+- Context window usage is approximated via `input_tokens`, not an exact measurement
+- Compact detection relies on JSONL message content and may very rarely miss an event
