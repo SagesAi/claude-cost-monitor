@@ -205,7 +205,7 @@ def render_project_list(projects: list, selected: int) -> Group:
         rows.append(Text("No projects", style=MUTED))
     return Group(*rows)
 
-def render_project_detail(p: dict) -> list:
+def render_project_detail(p: dict, ops_scroll: int = 0) -> list:
     panels = []
 
     title = Text()
@@ -351,7 +351,7 @@ def render_project_detail(p: dict) -> list:
                             border_style=PANEL_BORDER))
 
     if primary:
-        ops = list(reversed(primary.get("operations", [])))[:12]
+        ops = list(reversed(primary.get("operations", [])))
         compact_events = primary.get("compact_events", [])
 
         ot = Table(box=box.SIMPLE, show_header=True, header_style=MUTED,
@@ -368,7 +368,16 @@ def render_project_detail(p: dict) -> list:
             all_events.append(("compact", ce))
         all_events.sort(key=lambda x: -(x[1].get("ts", 0) if isinstance(x[1], dict) else 0))
 
-        for kind, ev in all_events[:14]:
+        # Auto-scroll through operations: show 8 at a time, cycling
+        VISIBLE_OPS = 8
+        total_events = len(all_events)
+        if total_events > VISIBLE_OPS:
+            start = (ops_scroll * 2) % max(1, total_events - VISIBLE_OPS + 1)
+            visible = all_events[start : start + VISIBLE_OPS]
+        else:
+            visible = all_events[:VISIBLE_OPS]
+
+        for kind, ev in visible:
             if kind == "op":
                 tok = ev["tokens"]
                 color = GREEN if tok < 2000 else YELLOW if tok < 6000 else RED
@@ -444,6 +453,8 @@ def run_tui():
     state_queue = queue.Queue(maxsize=1)
     stop_event  = threading.Event()
     dirty       = True
+    ops_scroll  = 0  # auto-scroll offset for recent operations
+    frame_count = 0  # increments every UI tick
 
     key_thread = threading.Thread(target=_read_keys, args=(key_queue, stop_event), daemon=True)
     key_thread.start()
@@ -493,6 +504,12 @@ def run_tui():
                     time.sleep(UI_TICK)
                     continue
 
+                frame_count += 1
+                # Auto-advance operations scroll every ~3 seconds (60 frames)
+                if frame_count % 60 == 0:
+                    ops_scroll += 1
+                    dirty = True
+
                 if not dirty:
                     time.sleep(UI_TICK)
                     continue
@@ -525,7 +542,7 @@ def run_tui():
 
                 # right panel: detail
                 if projects:
-                    right_content = Group(*render_project_detail(projects[selected]))
+                    right_content = Group(*render_project_detail(projects[selected], ops_scroll=ops_scroll))
                     right = right_content
                 else:
                     right = Panel("No projects found.\nMake sure Claude Code has been used.",
