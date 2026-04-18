@@ -18,9 +18,13 @@ dev = [
 ]
 
 [project.scripts]
-cc-monitor = "monitor:main"
-cc-monitor-tui = "tui:main"
-cc-monitor-install = "install:main"
+cc-monitor = "cc_monitor.cli:monitor_main"
+cc-monitor-tui = "cc_monitor.cli:tui_main"
+cc-monitor-install = "cc_monitor.cli:install_main"
 
-[tool.setuptools]
-py-modules = ["monitor", "tui", "install"]
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src", "."]
+addopts = "-q"

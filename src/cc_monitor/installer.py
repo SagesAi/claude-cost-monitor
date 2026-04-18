@@ -118,9 +118,15 @@ def build_parser() -> argparse.ArgumentParser:
 def run_install(claude_dir_override: str | Path | None = None, dry_run: bool = False) -> int:
     repo_root = Path(__file__).resolve().parent
     src_script = repo_root / "post_tool_use.sh"
+    # When installed as a package (src layout), the hook script lives in the
+    # repository root, two levels above this module.
     if not src_script.exists():
-        print(f"ERROR: missing hook script: {src_script}", file=sys.stderr)
-        return 1
+        candidate = repo_root.parent.parent
+        if (candidate / "post_tool_use.sh").exists():
+            src_script = candidate / "post_tool_use.sh"
+        else:
+            print(f"ERROR: missing hook script: {src_script}", file=sys.stderr)
+            return 1
 
     claude_dir = get_claude_dir(claude_dir_override)
     if not dry_run:
