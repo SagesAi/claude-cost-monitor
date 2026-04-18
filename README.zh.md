@@ -8,6 +8,7 @@
 
 - **项目级聚合** — 同时监控多个项目的 token 消耗与费用
 - **实时 TUI** — 基于 `rich` 的终端界面，每 2 秒自动刷新
+- **自动滚动 operations** — 最近的操作记录自动轮播，无需手动翻页
 - **双数据源** — JSONL 日志（精确）+ PostToolUse Hook（实时时序）
 - **费用估算** — 按模型定价自动估算，支持 Sonnet / Opus / Haiku
 - **Compact 检测** — 自动识别上下文压缩事件，显示节省的 token
@@ -19,15 +20,21 @@
 ~/.claude/projects/          JSONL 日志（精确 token 数）
         │
         ▼
-  monitor.py ──────────────── HTTP :7723/state
+  cc_monitor.monitor ──────── HTTP :7723/state
   (daemon)          ▲
         │           │
-  hook events    tui.py
+  hook events    cc_monitor.tui
   (PostToolUse)  (terminal UI)
 ```
 
-- **monitor.py** — 后台守护进程，tail JSONL + 接收 hook 事件，聚合数据
-- **tui.py** — 终端 UI，每 2s 从 monitor 拉取状态渲染
+- **src/cc_monitor/** — 模块化 Python 包
+  - `monitor.py` — 协调 watcher + server 线程
+  - `watcher.py` — tail JSONL 文件并聚合数据
+  - `server.py` — HTTP hook 服务器（`/state` 端点）
+  - `tui.py` — 终端 UI，从 monitor 拉取状态并渲染
+  - `models.py` — `Session`、`Project`、`ToolStats` 等数据模型
+  - `pricing.py` — 模型定价表和费用估算
+  - `parser.py` — JSONL 解析和工具描述辅助函数
 - **post_tool_use.sh** — Claude Code 的 PostToolUse hook 脚本（安装时会复制到 `~/.claude/`）
 
 ## 安装
@@ -62,9 +69,8 @@ cc-monitor-tui
 如果你不想安装到环境里，也可以直接运行：
 
 ```bash
-python install.py
-python monitor.py
-python tui.py
+python -m cc_monitor          # 启动守护进程
+python -m cc_monitor.tui      # 启动 TUI
 ```
 
 如果你希望手动配置 hook，可参考 [settings.json.template](/settings.json.template)。
@@ -99,15 +105,22 @@ rm ~/.claude/cc-monitor-post_tool_use.sh
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
-│ cc-monitor  ● hook  ● jsonl  refreshed 14:38:42  today: $7.72   │
+│ cc-monitor  ● hook  ● jsonl  refreshed 14:38:42  total: $7.72   │
 ├───────────────────┬─────────────────────────────────────────────┤
 │ PROJECTS          │  my-startup                                  │
 │                   │  ┌──────────────────────────────────────┐   │
 │ ● my-startup $4.21│  │ 1.24M tokens  $4.21  12 sessions  8× │   │
 │   api-gateway$1.87│  ├──────────────────────────────────────┤   │
-│   data-pipeli$0.94│  │ context: ████████░░░░  134k/200k 67% │   │
-│   infra-scrip$0.52│  ├──────────────────────────────────────┤   │
-│   docs-site  $0.18│  │ bash      ████████████  769k  $2.18  │   │
+│   data-pipeli$0.94│  │ current session  #a3f2               │   │
+│   infra-scrip$0.52│  │ ┌────────┐ ┌────────┐ ┌──────────┐ │   │
+│   docs-site  $0.18│  │ │ 134k   │ │ $0.43  │ │ 2.1k     │ │   │
+│                   │  │ │input   │ │session │ │cache hit │ │   │
+│                   │  │ │tokens  │ │cost    │ │tokens    │ │   │
+│                   │  │ └────────┘ └────────┘ └──────────┘ │   │
+│                   │  ├──────────────────────────────────────┤   │
+│                   │  │ bash      ████████████  769k  $2.18  │   │
+│                   │  │ file_read ████░░░░░░░░  298k  $0.95  │   │
+│                   │  │ compact   ───────────  -842k  saved  │   │
 │                   │  │ file_read ████░░░░░░░░  298k  $0.95  │   │
 │                   │  │ compact   ───────────  -842k  saved  │   │
 │                   │  ├──────────────────────────────────────┤   │
@@ -132,9 +145,9 @@ python -m pip install -e ".[dev]"
 pytest
 
 # 运行特定模块测试
-pytest test_monitor.py
-pytest test_tui.py
-pytest test_install.py
+pytest tests/test_parser.py
+pytest tests/test_state.py
+pytest tests/test_tui.py
 ```
 
 ## 数据来源
@@ -151,7 +164,7 @@ pytest test_install.py
 
 ### TUI 显示 "monitor not responding"
 
-- 确认 monitor 已启动：`cc-monitor &` 或 `python monitor.py`
+- 确认 monitor 已启动：`cc-monitor &` 或 `python -m cc_monitor`
 - 检查 7723 端口是否被占用：`lsof -i :7723`
 - 查看 monitor 日志是否有异常
 

@@ -8,6 +8,7 @@ Real-time token usage and cost monitoring for Claude Code, aggregated by **proje
 
 - **Project-level aggregation** — monitor token usage and costs across multiple projects at once
 - **Live TUI** — terminal dashboard powered by `rich`, refreshes every 2 seconds
+- **Auto-scrolling operations** — recent tool calls cycle automatically so you never miss activity
 - **Dual data sources** — JSONL logs (accurate) + PostToolUse hooks (real-time sequence)
 - **Cost estimation** — automatic pricing-based estimates for Sonnet / Opus / Haiku
 - **Compact detection** — identifies context compaction events and shows tokens saved
@@ -19,15 +20,21 @@ Real-time token usage and cost monitoring for Claude Code, aggregated by **proje
 ~/.claude/projects/          JSONL logs (exact token counts)
         │
         ▼
-  monitor.py ──────────────── HTTP :7723/state
+  cc_monitor.monitor ──────── HTTP :7723/state
   (daemon)          ▲
         │           │
-  hook events    tui.py
+  hook events    cc_monitor.tui
   (PostToolUse)  (terminal UI)
 ```
 
-- **monitor.py** — background daemon that tails JSONL + receives hook events and aggregates data
-- **tui.py** — terminal UI that fetches state from the monitor every 2s and renders it
+- **src/cc_monitor/** — modular Python package
+  - `monitor.py` — orchestrates watcher + server threads
+  - `watcher.py` — tails JSONL files and aggregates data
+  - `server.py` — HTTP hook server (`/state` endpoint)
+  - `tui.py` — terminal UI that fetches state and renders it
+  - `models.py` — `Session`, `Project`, `ToolStats`, etc.
+  - `pricing.py` — model pricing tables and cost estimation
+  - `parser.py` — JSONL parsing and tool description helpers
 - **post_tool_use.sh** — Claude Code PostToolUse hook script (copied to `~/.claude/` during install)
 
 ## Installation
@@ -62,9 +69,8 @@ cc-monitor-tui
 If you prefer not to install into your environment, you can also run directly:
 
 ```bash
-python install.py
-python monitor.py
-python tui.py
+python -m cc_monitor          # start daemon
+python -m cc_monitor.tui      # start TUI
 ```
 
 If you want to configure the hook manually, see [settings.json.template](/settings.json.template).
@@ -99,15 +105,20 @@ The installer also supports:
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
-│ cc-monitor  ● hook  ● jsonl  refreshed 14:38:42  today: $7.72   │
+│ cc-monitor  ● hook  ● jsonl  refreshed 14:38:42  total: $7.72   │
 ├───────────────────┬─────────────────────────────────────────────┤
 │ PROJECTS          │  my-startup                                  │
 │                   │  ┌──────────────────────────────────────┐   │
 │ ● my-startup $4.21│  │ 1.24M tokens  $4.21  12 sessions  8× │   │
 │   api-gateway$1.87│  ├──────────────────────────────────────┤   │
-│   data-pipeli$0.94│  │ context: ████████░░░░  134k/200k 67% │   │
-│   infra-scrip$0.52│  ├──────────────────────────────────────┤   │
-│   docs-site  $0.18│  │ bash      ████████████  769k  $2.18  │   │
+│   data-pipeli$0.94│  │ current session  #a3f2               │   │
+│   infra-scrip$0.52│  │ ┌────────┐ ┌────────┐ ┌──────────┐ │   │
+│   docs-site  $0.18│  │ │ 134k   │ │ $0.43  │ │ 2.1k     │ │   │
+│                   │  │ │input   │ │session │ │cache hit │ │   │
+│                   │  │ │tokens  │ │cost    │ │tokens    │ │   │
+│                   │  │ └────────┘ └────────┘ └──────────┘ │   │
+│                   │  ├──────────────────────────────────────┤   │
+│                   │  │ bash      ████████████  769k  $2.18  │   │
 │                   │  │ file_read ████░░░░░░░░  298k  $0.95  │   │
 │                   │  │ compact   ───────────  -842k  saved  │   │
 │                   │  ├──────────────────────────────────────┤   │
@@ -132,9 +143,9 @@ python -m pip install -e ".[dev]"
 pytest
 
 # Run specific test modules
-pytest test_monitor.py
-pytest test_tui.py
-pytest test_install.py
+pytest tests/test_parser.py
+pytest tests/test_state.py
+pytest tests/test_tui.py
 ```
 
 ## Data Sources
@@ -151,7 +162,7 @@ pytest test_install.py
 
 ### TUI shows "Cannot connect to cc-monitor daemon"
 
-- Make sure the monitor is running: `cc-monitor &` or `python monitor.py`
+- Make sure the monitor is running: `cc-monitor &` or `python -m cc_monitor`
 - Check if port 7723 is in use: `lsof -i :7723`
 - Check the monitor logs for errors
 
