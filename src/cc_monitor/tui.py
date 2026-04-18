@@ -356,10 +356,10 @@ def render_project_detail(p: dict, ops_scroll: int = 0) -> list:
 
         ot = Table(box=box.SIMPLE, show_header=True, header_style=MUTED,
                    expand=True, padding=(0, 1))
-        ot.add_column("time", min_width=10)
-        ot.add_column("tool", min_width=10)
-        ot.add_column("description", min_width=30)
-        ot.add_column("tokens", justify="right", min_width=8)
+        ot.add_column("time", min_width=5, max_width=9)
+        ot.add_column("tool", min_width=4, max_width=10)
+        ot.add_column("description", ratio=1, min_width=5)
+        ot.add_column("tokens", justify="right", min_width=6, max_width=10)
 
         all_events = []
         for op in ops:
@@ -384,7 +384,7 @@ def render_project_detail(p: dict, ops_scroll: int = 0) -> list:
                 ot.add_row(
                     fmt_time(ev.get("ts")),
                     Text(ev["tool"], style=CYAN),
-                    Text(ev.get("description", ""), style=MUTED, overflow="ellipsis"),
+                    Text(ev.get("description", ""), style=MUTED),
                     Text(f"+{fmt_tokens(tok)}", style=color),
                 )
             else:
