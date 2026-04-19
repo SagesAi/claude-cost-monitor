@@ -9,6 +9,8 @@
 - **项目级聚合** — 同时监控多个项目的 token 消耗与费用
 - **实时 TUI** — 基于 `rich` 的终端界面，每 2 秒自动刷新
 - **自动滚动 operations** — 最近的操作记录自动轮播，无需手动翻页
+- **费用 spike 告警** — 检测 5 分钟内费用突增 ≥$0.50，视觉横幅 + 终端 bell 提醒
+- **会话结束自动总结** — 检测到会话结束后自动写入 `~/.claude/cc-monitor-sessions.jsonl`，并在 stderr 打印一行总结
 - **双数据源** — JSONL 日志（精确）+ PostToolUse Hook（实时时序）
 - **费用估算** — 按模型定价自动估算，支持 Sonnet / Opus / Haiku
 - **Compact 检测** — 自动识别上下文压缩事件，显示节省的 token
@@ -106,6 +108,8 @@ rm ~/.claude/cc-monitor-post_tool_use.sh
 ```
 ┌─────────────────────────────────────────────────────────────────┐
 │ cc-monitor  ● hook  ● jsonl  refreshed 14:38:42  total: $7.72   │
+├─────────────────────────────────────────────────────────────────┤
+│ ⚠ my-startup +$0.82                                            │
 ├───────────────────┬─────────────────────────────────────────────┤
 │ PROJECTS          │  my-startup                                  │
 │                   │  ┌──────────────────────────────────────┐   │
@@ -133,6 +137,21 @@ rm ~/.claude/cc-monitor-post_tool_use.sh
 └───────────────────┴─────────────────────────────────────────────┘
 │ ↑↓ select project  ·  q quit  ·  refreshes every 2s            │
 └─────────────────────────────────────────────────────────────────┘
+```
+
+## 会话结束自动总结
+
+当 Claude Code 会话结束（JSONL 5 分钟无更新）时，`cc-monitor` 会自动：
+
+1. 将总结记录追加到 `~/.claude/cc-monitor-sessions.jsonl`
+2. 在 stderr 打印一行总结：
+   ```
+   cc-monitor: session ended  #a3f2d1e9  2.0k tokens  $0.43  (compaction saved 96k tokens)
+   ```
+
+你可以用这个文件做历史分析：
+```bash
+cat ~/.claude/cc-monitor-sessions.jsonl | jq -s 'group_by(.project)[] | {project: .[0].project, sessions: length, total_cost: map(.total_cost) | add}'
 ```
 
 ## 开发

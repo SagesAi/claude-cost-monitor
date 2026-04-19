@@ -9,6 +9,8 @@ Real-time token usage and cost monitoring for Claude Code, aggregated by **proje
 - **Project-level aggregation** — monitor token usage and costs across multiple projects at once
 - **Live TUI** — terminal dashboard powered by `rich`, refreshes every 2 seconds
 - **Auto-scrolling operations** — recent tool calls cycle automatically so you never miss activity
+- **Cost spike alerts** — detects sudden cost jumps (≥$0.50 in 5 min) and warns with a visual banner + terminal bell
+- **Session-end summaries** — automatically logs finished sessions to `~/.claude/cc-monitor-sessions.jsonl` and prints a one-line summary to stderr
 - **Dual data sources** — JSONL logs (accurate) + PostToolUse hooks (real-time sequence)
 - **Cost estimation** — automatic pricing-based estimates for Sonnet / Opus / Haiku
 - **Compact detection** — identifies context compaction events and shows tokens saved
@@ -106,6 +108,8 @@ The installer also supports:
 ```
 ┌─────────────────────────────────────────────────────────────────┐
 │ cc-monitor  ● hook  ● jsonl  refreshed 14:38:42  total: $7.72   │
+├─────────────────────────────────────────────────────────────────┤
+│ ⚠ my-startup +$0.82                                            │
 ├───────────────────┬─────────────────────────────────────────────┤
 │ PROJECTS          │  my-startup                                  │
 │                   │  ┌──────────────────────────────────────┐   │
@@ -132,6 +136,20 @@ The installer also supports:
 │ ↑↓ select project  ·  q quit  ·  refreshes every 2s            │
 └─────────────────────────────────────────────────────────────────┘
 ```
+
+## Session-end Summary
+
+When a Claude Code session ends (no JSONL activity for 5 minutes), `cc-monitor` automatically:
+
+1. Appends a summary record to `~/.claude/cc-monitor-sessions.jsonl`
+2. Prints a one-line summary to stderr:
+   ```
+   cc-monitor: session ended  #a3f2d1e9  2.0k tokens  $0.43  (compaction saved 96k tokens)
+   ```
+
+You can later query this file for historical analysis:
+```bash
+cat ~/.claude/cc-monitor-sessions.jsonl | jq -s 'group_by(.project)[] | {project: .[0].project, sessions: length, total_cost: map(.total_cost) | add}'
 
 ## Development
 
