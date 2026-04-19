@@ -62,3 +62,46 @@ class TestScanProjects:
 
         assert main_jsonl in called
         assert sub_jsonl in called
+
+
+class TestSessionEndLogging:
+    def test_logs_ended_session_to_stderr(self, tmp_path, monkeypatch, capsys):
+        import cc_monitor.watcher as watcher_module
+        from cc_monitor.globals import STATE
+        from cc_monitor.models import Session
+
+        monkeypatch.setattr(watcher_module, "SESSION_LOG", tmp_path / "sessions.jsonl")
+
+        state = STATE.__class__()
+        proj = state.get_or_create_project("proj", "proj")
+        s = Session("sid", "/proj")
+        s.active = True
+        s.total_cost = 1.5
+        s.total_input = 1500
+        s.total_output = 500
+        proj.sessions[s.session_id] = s
+
+        monkeypatch.setattr(watcher_module, "STATE", state)
+
+        # first cycle establishes active set
+        watcher_module._run_one_watcher_cycle()
+
+        # simulate session going inactive by making scan_projects a no-op
+        # and manually marking inactive
+        s.active = False
+        watcher_module._run_one_watcher_cycle()
+
+        captured = capsys.readouterr()
+        assert "session ended" in captured.err
+        assert "2.0k tokens" in captured.err
+        assert "$1.50" in captured.err
+
+        # verify log file written
+        log_file = tmp_path / "sessions.jsonl"
+        assert log_file.exists()
+        lines = log_file.read_text().strip().split("\n")
+        assert len(lines) == 1
+        import json
+        record = json.loads(lines[0])
+        assert record["session_id"] == "sid"
+        assert record["total_cost"] == 1.5

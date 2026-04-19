@@ -535,6 +535,23 @@ def run_tui():
                 header.append("  total (all time): ", style=MUTED)
                 header.append(total_all, style=f"bold {GREEN}")
 
+                # spike alerts
+                spike_alerts = state.get("spike_alerts", [])
+                alert_panels = []
+                if spike_alerts:
+                    alert_text = Text()
+                    alert_text.append("⚠ ", style=f"bold {RED}")
+                    parts = []
+                    for a in spike_alerts:
+                        parts.append(f"{a['project']} +{fmt_cost(a['delta'])}")
+                    alert_text.append("  ·  ".join(parts), style=RED)
+                    alert_panels.append(Panel(alert_text, border_style=RED, padding=(0, 1)))
+                    if not getattr(run_tui, "_alert_rang", False):
+                        console.bell()
+                        run_tui._alert_rang = True
+                else:
+                    run_tui._alert_rang = False
+
                 # left panel: project list
                 proj_table = render_project_list(projects, selected)
                 left = Panel(proj_table, title=Text("PROJECTS", style=MUTED),
@@ -553,15 +570,19 @@ def run_tui():
                 body.add_column(ratio=1)
                 body.add_row(left, right)
 
-                full = RichGroup(
+                full_parts = [
                     Panel(header, border_style=PANEL_BORDER, padding=(0, 1)),
+                ]
+                full_parts.extend(alert_panels)
+                full_parts.extend([
                     body,
                     Panel(
                         Text(f"↑↓ select project  ·  q quit  ·  refreshes every {REFRESH}s",
                              style=MUTED),
                         border_style=PANEL_BORDER, padding=(0, 1)
                     ),
-                )
+                ])
+                full = RichGroup(*full_parts)
                 live.update(full, refresh=True)
                 dirty = False
                 time.sleep(UI_TICK)

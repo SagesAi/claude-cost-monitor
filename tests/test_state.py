@@ -117,3 +117,77 @@ class TestStatusIndicators:
         })
         snap = state.snapshot()
         assert snap["hook_ok"] is True
+
+
+class TestSpikeAlerts:
+    def test_no_alert_when_insufficient_history(self):
+        state = State()
+        snap = state.snapshot()
+        assert snap["spike_alerts"] == []
+
+    def test_alert_when_cost_jumps_above_threshold(self):
+        state = State()
+        proj = state.get_or_create_project("proj", "proj")
+        s = Session("sid", "/proj")
+        proj.sessions[s.session_id] = s
+
+        # first snapshot records baseline cost
+        s.total_cost = 0.1
+        state.snapshot()
+
+        # simulate cost spike above $0.50 threshold
+        s.total_cost = 0.7
+        snap = state.snapshot()
+        assert len(snap["spike_alerts"]) == 1
+        assert snap["spike_alerts"][0]["project"] == "proj"
+        assert snap["spike_alerts"][0]["delta"] >= 0.5
+
+    def test_no_alert_when_cost_drop(self):
+        state = State()
+        proj = state.get_or_create_project("proj", "proj")
+        s = Session("sid", "/proj")
+        proj.sessions[s.session_id] = s
+
+        s.total_cost = 1.0
+        state.snapshot()
+        s.total_cost = 0.2
+        snap = state.snapshot()
+        assert snap["spike_alerts"] == []
+
+
+class TestSessionEnd:
+    def test_detects_session_end(self):
+        state = State()
+        proj = state.get_or_create_project("proj", "proj")
+        s = Session("sid", "/proj")
+        s.active = True
+        s.total_cost = 1.23
+        s.total_input = 600
+        s.total_output = 400
+        proj.sessions[s.session_id] = s
+
+        # first scan establishes active set
+        ended = state.check_session_end()
+        assert ended == []
+
+        # session goes inactive
+        s.active = False
+        ended = state.check_session_end()
+        assert len(ended) == 1
+        assert ended[0]["session_id"] == "sid"
+        assert ended[0]["total_cost"] == 1.23
+        assert ended[0]["total_tokens"] == 1000
+
+    def test_does_not_double_report(self):
+        state = State()
+        proj = state.get_or_create_project("proj", "proj")
+        s = Session("sid", "/proj")
+        s.active = True
+        proj.sessions[s.session_id] = s
+
+        state.check_session_end()
+        s.active = False
+        state.check_session_end()
+        # subsequent scan should not report again
+        ended = state.check_session_end()
+        assert ended == []

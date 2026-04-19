@@ -42,6 +42,71 @@ class State:
         self.projects: dict[str, Project] = {}
         self.hook_events: list[dict] = []
         self._lock = threading.Lock()
+        # cost history for spike detection: {project_name: [(timestamp, cost), ...]}
+        self._project_cost_log: dict[str, list[tuple[float, float]]] = {}
+        # track which sessions were active in the last scan
+        self._last_active_sessions: set[str] = set()
+
+    def _update_cost_log(self):
+        """Append current project costs and prune old entries (>10 min)."""
+        now = time.time()
+        for proj in self.projects.values():
+            log = self._project_cost_log.setdefault(proj.name, [])
+            log.append((now, proj.total_cost))
+            cutoff = now - 600
+            self._project_cost_log[proj.name] = [(t, c) for t, c in log if t > cutoff]
+
+    def get_spike_alerts(self) -> list[dict]:
+        """Detect cost spikes in the last 5 minutes."""
+        now = time.time()
+        alerts: list[dict] = []
+        for name, log in self._project_cost_log.items():
+            if len(log) < 2:
+                continue
+            # entries within last 5 minutes
+            recent = [(t, c) for t, c in log if now - t < 300]
+            if len(recent) < 2:
+                continue
+            old_cost = recent[0][1]
+            new_cost = recent[-1][1]
+            delta = new_cost - old_cost
+            if delta <= 0:
+                continue
+            # threshold: $0.50 in 5 minutes
+            if delta >= 0.5:
+                alerts.append({
+                    "project": name,
+                    "delta": round(delta, 4),
+                })
+        return alerts
+
+    def check_session_end(self) -> list[dict]:
+        """Detect sessions that transitioned from active to inactive."""
+        ended = []
+        current_active = set()
+        for proj in self.projects.values():
+            for sid, s in proj.sessions.items():
+                if s.active:
+                    current_active.add(sid)
+        for sid in self._last_active_sessions:
+            if sid not in current_active:
+                # find the session object
+                for proj in self.projects.values():
+                    if sid in proj.sessions:
+                        s = proj.sessions[sid]
+                        ended.append({
+                            "session_id": s.session_id,
+                            "project": proj.name,
+                            "started_at": s.started_at,
+                            "last_seen": s.last_seen,
+                            "total_tokens": s.total_tokens,
+                            "total_cost": round(s.total_cost, 4),
+                            "compact_saved": sum(e.saved for e in s.compact_events),
+                            "model": s.model,
+                        })
+                        break
+        self._last_active_sessions = current_active
+        return ended
 
     def get_or_create_project(self, proj_path: str, display_name: str) -> Project:
         if proj_path not in self.projects:
@@ -113,6 +178,9 @@ class State:
                     "sessions":      sessions,
                 })
 
+            self._update_cost_log()
+            alerts = self.get_spike_alerts()
+
             latest_hook_ts = max(
                 (normalize_timestamp(e.get("timestamp"), default=0) or 0
                  for e in self.hook_events),
@@ -127,4 +195,5 @@ class State:
                 ),
                 "jsonl_ok":     claude_dir_exists,
                 "updated_at":   time.time(),
+                "spike_alerts": alerts,
             }

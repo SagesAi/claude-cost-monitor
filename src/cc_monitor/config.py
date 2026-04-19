@@ -10,6 +10,7 @@ HOOK_PORT = 7723
 REFRESH_INTERVAL = 2  # seconds
 HOOK_SCAN_MIN_INTERVAL = 0.3  # seconds, to avoid scan storms on burst hooks
 HOOK_SERVER_LOG = CLAUDE_DIR.parent / "cc-monitor-hook-server.log"
+SESSION_LOG = CLAUDE_DIR.parent / "cc-monitor-sessions.jsonl"
 
 
 def append_hook_server_log(message: str):

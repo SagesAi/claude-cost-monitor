@@ -5,7 +5,10 @@ from __future__ import annotations
 import os
 import time
 
-from .config import CLAUDE_DIR, REFRESH_INTERVAL, HOOK_SCAN_MIN_INTERVAL
+import json
+import sys
+
+from .config import CLAUDE_DIR, REFRESH_INTERVAL, HOOK_SCAN_MIN_INTERVAL, SESSION_LOG
 from .globals import STATE, SCAN_NOW
 from .parser import parse_jsonl_file, derive_project_name
 
@@ -42,12 +45,33 @@ def scan_projects():
             session.active = (time.time() - mtime) < 300
 
 
+def _log_session_end(summary: dict):
+    """Append a session-end summary to the persistent log."""
+    try:
+        with open(SESSION_LOG, "a", encoding="utf-8") as f:
+            f.write(json.dumps(summary, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
 def _run_one_watcher_cycle():
     """Single scan iteration — separated so tests can invoke it directly."""
     try:
         scan_projects()
+        ended = STATE.check_session_end()
+        for summary in ended:
+            _log_session_end(summary)
+            tokens = summary.get("total_tokens", 0)
+            cost = summary.get("total_cost", 0)
+            saved = summary.get("compact_saved", 0)
+            msg = (
+                f"cc-monitor: session ended  #{summary['session_id'][:8]}  "
+                f"{tokens/1000:.1f}k tokens  ${cost:.2f}"
+            )
+            if saved:
+                msg += f"  (compaction saved {saved/1000:.1f}k tokens)"
+            print(msg, file=sys.stderr)
     except Exception as e:
-        import sys
         print(f"cc-monitor watcher error: {e}", file=sys.stderr)
 
 
